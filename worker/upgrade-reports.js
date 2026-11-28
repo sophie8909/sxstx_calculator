@@ -6,18 +6,19 @@ const response = (status, value) => Response.json(value, { status, headers: { 'C
 const fail = (status, error) => response(status, { error });
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const validNumber = (value) => Number.isSafeInteger(value) && value > 0;
+const validSeason = (value) => typeof value === 'string' && /^s[1-9]\d{0,5}$/.test(value);
 
 function normalize(payload) {
   if (!isObject(payload) || Object.keys(payload).some((key) => !['id', 'season', 'category', 'rows'].includes(key))) return null;
   const { id, season, category, rows } = payload;
-  if (typeof id !== 'string' || !UUID_V4.test(id) || typeof season !== 'string' || !/^s[1-9]\d{0,5}$/.test(season) ||
+  if (typeof id !== 'string' || !UUID_V4.test(id) || !validSeason(season) ||
       typeof category !== 'string' || !Object.hasOwn(UPGRADE_REPORT_TYPES, category) ||
       !Array.isArray(rows) || rows.length < 1 || rows.length > MAX_UPGRADE_REPORT_ROWS) return null;
   const fields = UPGRADE_REPORT_TYPES[category].fields;
   const normalizedRows = [];
   const levels = new Set();
   for (const row of rows) {
-    if (!isObject(row) || !validNumber(row.level) || Object.keys(row).some((key) => key !== 'level' && !fields.includes(key))) return null;
+    if (!isObject(row) || !Number.isSafeInteger(row.level) || row.level < (UPGRADE_REPORT_TYPES[category].minLevel ?? 1) || Object.keys(row).some((key) => key !== 'level' && !fields.includes(key))) return null;
     if (levels.has(row.level)) return null;
     levels.add(row.level);
     const normalized = { level: row.level };
@@ -59,6 +60,31 @@ async function readBody(request) {
 }
 
 export async function handleUpgradeReports(request, env) {
+  if (request.method === 'GET') {
+    const params = new URL(request.url).searchParams;
+    const seasons = params.getAll('season');
+    if (seasons.length !== 1 || !validSeason(seasons[0])) return fail(400, 'invalid_season');
+    if (!env.UPGRADE_REPORTS_DB) return fail(503, 'service_unavailable');
+    try {
+      const { results } = await env.UPGRADE_REPORTS_DB.prepare(
+        "SELECT payload FROM upgrade_reports WHERE json_valid(payload) AND json_extract(payload, '$.season') = ? AND review_status != 'rejected' ORDER BY created_at, rowid"
+      ).bind(seasons[0]).all();
+      const levels = Object.fromEntries(Object.keys(UPGRADE_REPORT_TYPES).map((category) => [category, new Map()]));
+      for (const record of results) {
+        const report = normalize(JSON.parse(record.payload));
+        if (!report || report.season !== seasons[0]) continue;
+        for (const row of report.rows) {
+          let entry = levels[report.category].get(row.level);
+          if (!entry) { entry = { level: row.level }; levels[report.category].set(row.level, entry); }
+          for (const field of UPGRADE_REPORT_TYPES[report.category].fields) {
+            if (Object.hasOwn(row, field) && !Object.hasOwn(entry, field)) entry[field] = row[field];
+          }
+        }
+      }
+      const entries = Object.fromEntries(Object.entries(levels).map(([category, rows]) => [category, [...rows.values()].sort((a, b) => a.level - b.level)]));
+      return response(200, { entries });
+    } catch { return fail(503, 'service_unavailable'); }
+  }
   if (request.method !== 'POST') return fail(405, 'method_not_allowed');
   const origin = request.headers.get('origin');
   if ((origin && origin !== new URL(request.url).origin) || request.headers.get('sec-fetch-site') === 'cross-site') return fail(403, 'forbidden_origin');

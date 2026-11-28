@@ -2,6 +2,7 @@ import { fetchTextWithCache, RemoteDataError } from './dataCache.js';
 import { getSheetDefinition, SPREADSHEET_ID } from './sheetRegistry.js';
 import { mergeServerRows, normalizeSubmittedServerRows } from '../core/serverData.js';
 import { fillMissingUpgradeExperience } from '../core/upgradeExperience.js';
+import { RELIC_SAND_UNITS, UPGRADE_REPORT_TYPES } from '../features/contribution/upgrade-schema.js';
 
 const requestCache = new Map();
 
@@ -179,38 +180,89 @@ export function refreshSheet(sheetKey, options = {}) {
   return loadSheet(sheetKey, { ...options, refresh: true });
 }
 
-const UPGRADE_SHEET_KEYS = Object.freeze({
-  character: 'characterUpgradeCosts',
-  equipment: 'equipmentUpgradeCosts',
-  skill: 'skillUpgradeCosts',
-  relic: 'relicUpgradeCosts',
-  pet: 'petUpgradeCosts',
-});
+const playerUpgradeRequests = new Map();
+const positiveCost = (value) => Number.isFinite(Number(value)) && Number(value) > 0;
+
+function loadPlayerUpgrades(season, refresh) {
+  if (!/^s[1-9]\d{0,5}$/.test(season)) return Promise.resolve({});
+  if (!refresh && playerUpgradeRequests.has(season)) return playerUpgradeRequests.get(season);
+
+  const request = fetch('/api/sxstx/upgrade-reports?season=' + season, {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(3500),
+  }).then(async (response) => {
+    if (!response.ok) return {};
+    return (await response.json())?.entries || {};
+  }).catch(() => ({})).finally(() => {
+    if (playerUpgradeRequests.get(season) === request) playerUpgradeRequests.delete(season);
+  });
+  playerUpgradeRequests.set(season, request);
+  return request;
+}
+
+export async function loadReportedUpgradeRows(category, season, { refresh = false, refreshReports = refresh } = {}) {
+  if (!Object.hasOwn(UPGRADE_REPORT_TYPES, category)) throw new RangeError('Unknown upgrade category: ' + category);
+  const { sheetKey, fields, minLevel = 1 } = UPGRADE_REPORT_TYPES[category];
+  const normalizedSeason = String(season || '').trim().toLowerCase();
+  const [googleRows, playerUpgrades] = await Promise.all([
+    loadSheet(sheetKey, { refresh }),
+    loadPlayerUpgrades(normalizedSeason, refreshReports),
+  ]);
+  const rows = googleRows.filter((row) => row.season === normalizedSeason).map((row) => ({ ...row, category }));
+  const reportedFields = new Map();
+  const byLevel = new Map();
+  const knownCosts = new Map();
+  for (const row of rows) {
+    if (category === 'relic' && !positiveCost(row.cost_sand)) {
+      if (positiveCost(row.cost_blue_sand)) row.cost_sand = Number(row.cost_blue_sand) * RELIC_SAND_UNITS.blue;
+      else if (positiveCost(row.cost_purple_sand)) row.cost_sand = Number(row.cost_purple_sand) * RELIC_SAND_UNITS.purple;
+    }
+    if (row.level === '') continue;
+    const level = Number(row.level);
+    byLevel.set(level, row);
+    if (!knownCosts.has(level)) knownCosts.set(level, new Set());
+    fields.filter((key) => positiveCost(row[key])).forEach((key) => knownCosts.get(level).add(key));
+  }
+
+  const reports = playerUpgrades[category];
+  if (!Array.isArray(reports)) return { rows, reportedFields };
+
+  let addedLevels = false;
+  for (const report of reports) {
+    const level = report?.level;
+    if (!Number.isSafeInteger(level) || level < minLevel) continue;
+    const contributed = fields.filter((key) => !knownCosts.get(level)?.has(key)
+      && Number.isSafeInteger(report[key]) && report[key] > 0);
+    if (!contributed.length) continue;
+    let row = byLevel.get(level);
+    if (!row) {
+      row = { level, season: normalizedSeason, category };
+      byLevel.set(level, row);
+      rows.push(row);
+      addedLevels = true;
+    }
+    const tags = reportedFields.get(row) || new Set();
+    for (const field of contributed) {
+      if (tags.has(field)) continue;
+      row[field] = report[field];
+      tags.add(field);
+    }
+    reportedFields.set(row, tags);
+  }
+  if (addedLevels) rows.sort((left, right) => Number(left.level) - Number(right.level));
+  return { rows, reportedFields };
+}
 
 export async function loadUpgradeCosts(category, season) {
-  const sheetKey = UPGRADE_SHEET_KEYS[String(category || '').trim()];
-  if (!sheetKey) throw new RangeError(`Unknown upgrade category: ${category}`);
-  const normalizedSeason = String(season || '').trim().toLowerCase();
-  const rows = await loadSheet(sheetKey);
-  const filtered = rows
-    .filter((row) => row.season === normalizedSeason)
-    .map((row) => ({ ...row, category }));
-  return fillMissingUpgradeExperience(filtered, category, season);
+  const categoryKey = String(category || '').trim();
+  const { rows } = await loadReportedUpgradeRows(categoryKey, season);
+  return fillMissingUpgradeExperience(rows, categoryKey, season);
 }
 
 export async function loadUpgradeCostTablesForSeason(season) {
-  const entries = await Promise.all(
-    Object.entries(UPGRADE_SHEET_KEYS).map(async ([category, sheetKey]) => {
-      const rows = await loadSheet(sheetKey);
-      const filtered = rows
-        .filter((row) => row.season === String(season).toLowerCase())
-        .map((row) => ({ ...row, category }));
-      return [
-        sheetKey,
-        fillMissingUpgradeExperience(filtered, category, season),
-      ];
-    })
-  );
+  const entries = await Promise.all(Object.entries(UPGRADE_REPORT_TYPES).map(async ([category, { sheetKey }]) => (
+    [sheetKey, await loadUpgradeCosts(category, season)]
+  )));
   return Object.fromEntries(entries);
 }
 

@@ -59,6 +59,7 @@ import { createWorldRallyViewModel } from '../features/world-rally/model.js';
 import { normalizeTool, readToolFromLocation } from '../app/router.js';
 import { renderBootstrapError, runShellBootstrap } from '../app/bootstrap.js';
 import { createGlobalStore } from '../app/store.js';
+import { UPGRADE_REPORTS_UPDATED_EVENT } from '../features/contribution/upgrade-schema.js';
 import { mountLocalRecordControls } from '../features/local-records/controls.js';
 
 export const globalStore = createGlobalStore();
@@ -3986,6 +3987,12 @@ async function initializeApplication() {
     window.addEventListener('sxstx:tool-change', () => {
       flushInputUpdates();
       initializeActiveFeature(containers, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'));
+    });
+    window.addEventListener(UPGRADE_REPORTS_UPDATED_EVENT, (event) => {
+      if (globalStore.getState().activeTool === 'primordial' && event.detail?.season === state.seasonId) {
+        flushInputUpdates();
+        initializeActiveFeature(containers, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'));
+      }
     });
 
   }

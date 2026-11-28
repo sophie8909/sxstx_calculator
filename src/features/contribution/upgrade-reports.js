@@ -1,8 +1,8 @@
 import { element } from '../../shared/components.js';
-import { loadSheet } from '../../services/dataService.js';
+import { loadReportedUpgradeRows } from '../../services/dataService.js';
 import { loadSeasonOptions } from '../../services/seasons.js';
 import { UPGRADE_REPORT_COPY } from './upgrade-copy.js';
-import { MAX_UPGRADE_REPORT_ROWS, UPGRADE_REPORT_TYPES } from './upgrade-schema.js';
+import { MAX_UPGRADE_REPORT_ROWS, RELIC_SAND_UNITS, UPGRADE_REPORTS_UPDATED_EVENT, UPGRADE_REPORT_TYPES } from './upgrade-schema.js';
 
 const positiveInteger = (value) => Number.isSafeInteger(Number(value)) && Number(value) > 0;
 const categories = Object.keys(UPGRADE_REPORT_TYPES);
@@ -15,6 +15,7 @@ export function mountUpgradeReports(panel) {
   let category = 'character';
   let season = '';
   let referenceRows = [];
+  let reportedFields = new Map();
   let referenceState = 'loading';
   let status = {};
   let submitting = false;
@@ -68,8 +69,10 @@ export function mountUpgradeReports(panel) {
     feedback.dataset.type = status.type || '';
   }
 
-  function createTable(fields, rows, action) {
-    const headers = fields.map((key) => element('th', { scope: 'col', text: copy().fields[key] }));
+  function createTable(fields, rows, action, { referenceTable = false } = {}) {
+    const headers = fields.map((key) => element('th', {
+      scope: 'col', text: key === 'cost_sand' && referenceTable ? copy().sandReference : copy().fields[key],
+    }));
     const actionHeader = element('th', { scope: 'col', ariaLabel: action });
     const table = element('table', { className: 'upgrade-report-table' }, [
       element('thead', {}, [element('tr', {}, [...headers, actionHeader])]),
@@ -81,7 +84,7 @@ export function mountUpgradeReports(panel) {
   function addLevel(level = '') {
     const rows = draft().rows;
     const existing = level === '' ? -1 : rows.findIndex((row) => String(row.level) === String(level));
-    const blank = rows.findIndex((row) => Object.values(row).every((value) => value === ''));
+    const blank = rows.findIndex((row) => Object.entries(row).every(([key, value]) => key === 'sandUnit' || value === ''));
     const target = existing >= 0 ? existing : (level !== '' && blank >= 0 ? blank : rows.length);
     if (target >= MAX_UPGRADE_REPORT_ROWS) return;
     if (existing < 0) rows[target] = { level: String(level) };
@@ -97,19 +100,29 @@ export function mountUpgradeReports(panel) {
       submit.disabled = true;
       return;
     }
-    const fields = ['level', ...UPGRADE_REPORT_TYPES[category].fields];
+    const { fields: costs, minLevel = 1 } = UPGRADE_REPORT_TYPES[category];
+    const fields = ['level', ...costs];
     const rows = draft().rows;
     const entries = rows.map((row, index) => {
       const cells = fields.map((key) => {
         const input = element('input', {
-          type: 'number', min: '1', step: '1', inputMode: 'numeric', value: row[key] || '',
+          type: 'number', min: key === 'level' ? String(minLevel) : '1', step: '1', inputMode: 'numeric', value: row[key] ?? '',
           ariaLabel: copy().fields[key] + ' (' + (index + 1) + ')',
         });
         input.addEventListener('input', () => {
           row[key] = input.value;
           input.removeAttribute('aria-invalid');
         });
-        return element('td', { 'data-field-label': copy().fields[key] }, [input]);
+        const cell = element('td', { 'data-field-label': copy().fields[key] }, [input]);
+        if (key === 'cost_sand') {
+          const unit = element('select', {
+            ariaLabel: copy().sandUnit + ' (' + (index + 1) + ')',
+          }, Object.entries(copy().sandUnits).map(([value, text]) => element('option', { value, text })));
+          unit.value = row.sandUnit || 'white';
+          unit.addEventListener('change', () => { row.sandUnit = unit.value; });
+          cell.replaceChildren(element('div', { className: 'upgrade-report-sand-input' }, [input, unit]));
+        }
+        return cell;
       });
       const remove = element('button', { type: 'button', className: 'btn-secondary', text: copy().remove });
       remove.addEventListener('click', () => {
@@ -134,7 +147,7 @@ export function mountUpgradeReports(panel) {
       const label = referenceState === 'ready' ? copy().empty : copy()[referenceState];
       const note = element('p', { className: 'upgrade-report-help', text: label });
       const retry = element('button', { type: 'button', className: 'btn-secondary', text: copy().retry });
-      retry.addEventListener('click', () => loadReference(true));
+      retry.addEventListener('click', () => loadReference({ refresh: true }));
       reference.replaceChildren(...(referenceState === 'loadError' ? [note, retry] : [note]));
       return;
     }
@@ -147,27 +160,31 @@ export function mountUpgradeReports(panel) {
       });
       edit.addEventListener('click', () => addLevel(row.level));
       return element('tr', {}, [
-        ...fields.map((key) => element('td', {
-          text: Number(row[key]) > 0 ? formatter.format(row[key]) : '—',
-        })),
+        ...fields.map((key) => {
+          const value = key === 'level' || Number(row[key]) > 0 ? formatter.format(row[key]) : '—';
+          const tag = reportedFields.get(row)?.has(key)
+            ? element('span', { className: 'upgrade-report-player-tag', text: copy().playerTag })
+            : null;
+          return element('td', { text: value }, [tag]);
+        }),
         element('td', {}, [edit]),
       ]);
     });
-    reference.replaceChildren(createTable(fields, rows, copy().edit));
+    reference.replaceChildren(createTable(fields, rows, copy().edit, { referenceTable: true }));
   }
 
   let referenceRequest = 0;
-  async function loadReference(refresh = false) {
+  async function loadReference({ refresh = false, refreshReports = refresh } = {}) {
     const request = ++referenceRequest;
-    const selected = season;
-    const { sheetKey } = UPGRADE_REPORT_TYPES[category];
+    const { minLevel = 1 } = UPGRADE_REPORT_TYPES[category];
     referenceState = 'loading';
     renderReference();
     try {
-      const rows = await loadSheet(sheetKey, { refresh });
+      const { rows, reportedFields: fields } = await loadReportedUpgradeRows(category, season, { refresh, refreshReports });
       if (request !== referenceRequest) return;
-      referenceRows = rows.filter((row) => row.season === selected && positiveInteger(row.level))
+      referenceRows = rows.filter((row) => row.level !== '' && Number.isSafeInteger(Number(row.level)) && Number(row.level) >= minLevel)
         .sort((left, right) => Number(left.level) - Number(right.level));
+      reportedFields = fields;
       referenceState = 'ready';
     } catch {
       if (request !== referenceRequest) return;
@@ -234,7 +251,11 @@ export function mountUpgradeReports(panel) {
       renderControls();
       return;
     }
-    if (submitting || (season && !prefill)) return;
+    if (submitting) return;
+    if (season && !prefill) {
+      if (referenceState !== 'loading') loadReference();
+      return;
+    }
     const preferred = prefill?.season || document.getElementById('season-select')?.value;
     const nextSeason = seasons.find(({ id }) => id === preferred)?.id || season || seasons[0].id;
     selectScope(nextSeason, prefill ? 'character' : category);
@@ -249,7 +270,7 @@ export function mountUpgradeReports(panel) {
     event.preventDefault();
     if (!season || submitting) return;
     const current = draft();
-    const fields = UPGRADE_REPORT_TYPES[category].fields;
+    const { fields, minLevel = 1 } = UPGRADE_REPORT_TYPES[category];
     const invalidInput = Array.from(editor.querySelectorAll('input')).find((input) => !input.validity.valid);
     if (invalidInput) {
       invalidInput.setAttribute('aria-invalid', 'true');
@@ -257,13 +278,16 @@ export function mountUpgradeReports(panel) {
       setStatus('invalid', 'error');
       return;
     }
-    const rows = current.rows
-      .filter((row) => Object.values(row).some((value) => value !== ''))
-      .map((row) => Object.fromEntries(Object.entries(row)
-        .filter(([, value]) => value !== '')
-        .map(([key, value]) => [key, Number(value)])));
-    if (!rows.length || rows.some((row) => !positiveInteger(row.level)
-      || !fields.some((key) => Object.hasOwn(row, key)) || !Object.values(row).every(positiveInteger))) {
+    const columns = ['level', ...fields];
+    const rows = current.rows.map((row) => {
+      const costs = Object.fromEntries(columns.filter((key) => row[key] !== undefined && row[key] !== '')
+        .map((key) => [key, Number(row[key])]));
+      if (Object.hasOwn(costs, 'cost_sand')) costs.cost_sand *= RELIC_SAND_UNITS[row.sandUnit || 'white'];
+      return costs;
+    }).filter((row) => Object.keys(row).length);
+    if (!rows.length || rows.some((row) => !Number.isSafeInteger(row.level) || row.level < minLevel
+      || !fields.some((key) => Object.hasOwn(row, key))
+      || fields.some((key) => Object.hasOwn(row, key) && !positiveInteger(row[key])))) {
       setStatus('invalid', 'error');
       return;
     }
@@ -297,6 +321,8 @@ export function mountUpgradeReports(panel) {
       current.rows = [{}];
       current.attempt = null;
       setStatus('received', 'success', receipt.count);
+      void loadReference({ refreshReports: true });
+      window.dispatchEvent(new CustomEvent(UPGRADE_REPORTS_UPDATED_EVENT, { detail: { season } }));
     } catch {
       setStatus('failed', 'error');
     } finally {

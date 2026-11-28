@@ -4,7 +4,7 @@ Production: https://feiyastudio.com/
 
 ## Canonical data source
 
-The only production source of calculator and mutable game data is the Google spreadsheet [杖劍傳說 素材數據整合檔](https://docs.google.com/spreadsheets/d/1boxKipNVI-tCaJEaX-AoOTijEgKcxKfilhbtxkLbX-E/edit).
+The canonical source of calculator and mutable game data is the Google spreadsheet [杖劍傳說 素材數據整合檔](https://docs.google.com/spreadsheets/d/1boxKipNVI-tCaJEaX-AoOTijEgKcxKfilhbtxkLbX-E/edit). Cloudflare D1 player reports fill missing upgrade costs.
 
 | Dataset | Sheet | gid | Canonical key |
 | --- | --- | ---: | --- |
@@ -48,9 +48,11 @@ Production CSV/JSON datasets must not be committed to Git. UI translations, icon
 
 ### Player upgrade reports
 
-Players submit through [資料貢獻 → 升級需求](https://feiyastudio.com/?tool=contribution&section=upgrades). A report covers one season and one category. Each row records the total cost to go from its current level to the next level. An empty cell means that cost was not reported. Confirmed reports go to the private Cloudflare D1 database, and the calculator continues to read the canonical Google data.
+Players submit through [資料貢獻 → 升級需求](https://feiyastudio.com/?tool=contribution&section=upgrades). A report covers one season and one category. Each row records the total cost to go from its current level to the next level. Players can enter relic Time Sand in white, blue, or purple units. The form converts it to white units before sending it to Cloudflare D1.
 
-The owner can open Cloudflare **D1 → sxstx-upgrade-reports → Console** and view pending rows with:
+The calculator uses Google values first, then the earliest available player report for each missing cost, then its existing estimation rules. The report page displays Google and contributed values in **目前資料**. Contributed cells carry a **玩家填入** tag. The public API returns only levels and costs by season and category.
+
+The owner can inspect the saved reports in Cloudflare **D1 → sxstx-upgrade-reports → Console**.
 
 ~~~sql
 SELECT report.id, report.created_at,
@@ -58,14 +60,14 @@ SELECT report.id, report.created_at,
        json_extract(report.payload, '$.category') AS category,
        row.value AS costs
 FROM upgrade_reports AS report, json_each(report.payload, '$.rows') AS row
-WHERE report.review_status = 'pending'
+WHERE report.review_status != 'rejected'
 ORDER BY report.created_at, report.id, row.key;
 ~~~
 
-After checking a report against the game, apply any verified values to the matching Google sheet, preserving formulas and other rows. Mark the report accepted or rejected only after reviewing all its rows. Use the actual report ID in place of the placeholder.
+If a report contains incorrect values, the owner can mark it rejected. The calculator automatically uses the next eligible report for any corresponding Google gaps.
 
 ~~~sql
-UPDATE upgrade_reports SET review_status = 'accepted' WHERE id = 'REPORT_ID';
+UPDATE upgrade_reports SET review_status = 'rejected' WHERE id = 'REPORT_ID';
 ~~~
 
 ## Application architecture
@@ -133,7 +135,7 @@ The production interface uses one pastel fantasy design system across all five f
 
 The persistent shell contains the desktop sidebar, mobile header, top bar, five-section global context, data status, feature tabs, workspace, and mobile bottom navigation. At desktop widths, the Primordial resource calculator uses equipment/skill in Row 1, a full-width pet card in Row 2, and materials/cart/results as equal-height cards in Row 3. Tablet layouts reduce columns where controls need room; below 768px all six cards retain that sequence in one column.
 
-Extend the interface through `src/shared/components.js`, the shell helpers in `src/app/shell.js`, and a feature-scoped stylesheet in `src/styles/features/`. Shared components must remain calculation-free, and feature code must continue to use Google Sheets through the existing service registry as the only production data source.
+Extend the interface through `src/shared/components.js`, the shell helpers in `src/app/shell.js`, and a feature-scoped stylesheet in `src/styles/features/`. Shared components must remain calculation-free. Access Google Sheets and player-reported upgrade costs through the existing data service.
 
 Development is Vite-only:
 

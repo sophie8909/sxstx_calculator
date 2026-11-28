@@ -48,6 +48,19 @@
 .upgrade-report-table td:last-child { text-align: end; white-space: nowrap; }
 .upgrade-report-table input { width: 100%; min-width: 6rem; text-align: end; }
 .upgrade-report-table input[aria-invalid="true"] { border-color: var(--danger); }
+.upgrade-report-sand-input { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.upgrade-report-table .upgrade-report-sand-input input { min-width: 0; }
+.upgrade-report-player-tag {
+  display: inline-block;
+  margin-inline-start: 6px;
+  padding: 2px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+  font-size: 0.7rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
 
 @media (max-width: 640px) {
   .upgrade-report-fields .upgrade-report-table :is(thead, th) {
@@ -68,4 +81,5 @@
     gap: 6px;
   }
   .upgrade-report-fields .upgrade-report-table td[data-field-label]::before { content: attr(data-field-label); }
+  .upgrade-report-sand-input { grid-template-columns: minmax(0, 1fr); }
 }
