@@ -1,0 +1,29 @@
+{
+  "name": "sxstx-calculator",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-11-28",
+  "workers_dev": true,
+  "preview_urls": false,
+  "routes": [{ "pattern": "feiyastudio.com/*", "zone_name": "feiyastudio.com" }],
+  "build": { "command": "npm run build:cloudflare" },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "html_handling": "none",
+    "run_worker_first": true
+  },
+  "d1_databases": [
+    {
+      "binding": "UPGRADE_REPORTS_DB",
+      "database_name": "sxstx-upgrade-reports",
+      "database_id": "ad139d3e-a680-4f3e-a153-f0a03486cf99"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "UPGRADE_REPORT_LIMIT",
+      "namespace_id": "591202611",
+      "simple": { "limit": 10, "period": 60 }
+    }
+  ]
+}

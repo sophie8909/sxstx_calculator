@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-const siteOrigin = 'https://sxstx.feiyastudio.com';
+const siteOrigin = 'https://feiyastudio.com';
 const expectedSitemapUrls = [
   siteOrigin + '/',
   siteOrigin + '/submit-target-time.html',
@@ -42,7 +42,7 @@ test('production robots file allows crawling and points to the calculator sitema
 test('production homepage has the correct canonical and remains indexable', async () => {
   const homepage = await readOutput('index.html');
 
-  assert.match(homepage, /<link rel="canonical" href="https:\/\/sxstx\.feiyastudio\.com\/"\s*\/?>/);
+  assert.match(homepage, /<link rel="canonical" href="https:\/\/feiyastudio\.com\/"\s*\/?>/);
   assert.doesNotMatch(
     homepage,
     /(?:name=["']robots["'][^>]*content=["'][^"']*noindex|content=["'][^"']*noindex[^"']*["'][^>]*name=["']robots["'])/i,

@@ -1,3 +1,4 @@
 /tool
 /dist
 /node_modules
+/.wrangler

@@ -1,6 +1,7 @@
 import { normalizeTool } from './router.js';
 import { confirmationNotice, element, featureTabs, navButton } from '../shared/components.js';
 import { applyVisualThemePreference } from '../theme.js';
+import { mountUpgradeReports } from '../features/contribution/upgrade-reports.js';
 
 const COPY = {
   'zh-Hant': {
@@ -14,7 +15,7 @@ const COPY = {
     short: ['原初', '裝備', '禮物', '集結', '貢獻'],
     primordialTabs: ['原初目標推薦', '角色經驗計算', '完整素材計算'], characterTarget: '目標角色等級',
     equipmentTabs: ['裝備評分', '市場收益', '副本與資料'], giftTabs: ['好感計算', '禮物方案', '資料比較'],
-    contributionTabs: ['伺服器與時間'],
+    contributionTabs: ['伺服器與時間', '升級需求'],
     applyCharacter: '套用角色目標', applyAll: '套用全部目標', characterApplied: '角色目標已帶入經驗計算。', allApplied: '全部目標已帶入素材計算。',
     unavailableTitle: '目前沒有可提交的表單', unavailableBody: '這個區段會在有已驗證的 Google 表單欄位後開放，不會建立假的提交資料。',
   },
@@ -29,7 +30,7 @@ const COPY = {
     short: ['原初', '装备', '礼物', '集结', '贡献'],
     primordialTabs: ['原初目标推荐', '角色经验计算', '完整素材计算'], characterTarget: '目标角色等级',
     equipmentTabs: ['装备评分', '市场收益', '副本与资料'], giftTabs: ['好感计算', '礼物方案', '资料比较'],
-    contributionTabs: ['服务器与时间'],
+    contributionTabs: ['服务器与时间', '升级需求'],
     applyCharacter: '套用角色目标', applyAll: '套用全部目标', characterApplied: '角色目标已带入经验计算。', allApplied: '全部目标已带入素材計算。',
     unavailableTitle: '目前没有可提交的表单', unavailableBody: '这个区段会在有已验证的 Google 表单字段后开放，不会建立假的提交资料。',
   },
@@ -43,7 +44,7 @@ const COPY = {
     },
     short: ['Plan', 'Gear', 'Gifts', 'Rally', 'Submit'],
     primordialTabs: ['Primordial target', 'Character experience', 'All resources'], characterTarget: 'Target character level', equipmentTabs: ['Equipment score', 'Market return', 'Dungeon data'],
-    giftTabs: ['Bond calculator', 'Gift plan', 'Reference data'], contributionTabs: ['Server & time'],
+    giftTabs: ['Bond calculator', 'Gift plan', 'Reference data'], contributionTabs: ['Server & time', 'Upgrade costs'],
     applyCharacter: 'Apply character target', applyAll: 'Apply all targets', characterApplied: 'Character target applied to the experience calculator.', allApplied: 'All targets applied to the resource calculator.',
     unavailableTitle: 'No verified form is available', unavailableBody: 'This area will open when verified Google Form fields exist. No placeholder submission data is created.',
   },
@@ -58,7 +59,7 @@ Object.assign(COPY['zh-Hant'], {
   },
   short: ['原初', '裝備', '禮物', '集結', '貢獻'],
   primordialTabs: ['原初目標', '角色經驗', '完整資源'], characterTarget: '目標角色等級',
-  equipmentTabs: ['裝備評分', '市場兌換', '副本資料'], giftTabs: ['羈絆計算', '禮物規劃', '參考資料'], contributionTabs: ['伺服器與時間'],
+  equipmentTabs: ['裝備評分', '市場兌換', '副本資料'], giftTabs: ['羈絆計算', '禮物規劃', '參考資料'],
   applyCharacter: '套用角色目標', applyAll: '套用所有目標', characterApplied: '角色目標已套用至經驗計算機。', allApplied: '所有目標已套用至資源計算機。',
   unavailableTitle: '目前沒有可用的已驗證表單', unavailableBody: '取得已驗證的 Google 表單欄位後才會開放此區；系統不會建立虛構的提交資料。',
 });
@@ -71,7 +72,7 @@ Object.assign(COPY['zh-Hans'], {
   },
   short: ['原初', '装备', '礼物', '集结', '贡献'],
   primordialTabs: ['原初目标', '角色经验', '完整资源'], characterTarget: '目标角色等级', equipmentTabs: ['装备评分', '市场兑换', '副本资料'],
-  giftTabs: ['羁绊计算', '礼物规划', '参考资料'], contributionTabs: ['服务器与时间'],
+  giftTabs: ['羁绊计算', '礼物规划', '参考资料'],
   applyCharacter: '套用角色目标', applyAll: '套用所有目标', characterApplied: '角色目标已套用至经验计算机。', allApplied: '所有目标已套用至资源计算机。',
   unavailableTitle: '目前没有可用的已验证表单', unavailableBody: '取得已验证的 Google 表单字段后才会开放此区；系统不会建立虚构的提交资料。',
 });
@@ -111,7 +112,7 @@ function preparePrimordialTabs(panel, copy) {
     element('span', { text: copy.characterTarget }),
     element('input', { id: 'character-exp-target', type: 'number', min: '0', step: '1', inputMode: 'numeric' }),
   ]);
-  tabs.panels[1].append(experienceTarget, byId('character-exp-card'), byId('exp-required-inline-card'));
+  tabs.panels[1].append(experienceTarget, byId('character-exp-card'));
   const resourcePanel = tabs.panels[2];
   const resourceRow = (className, ids) => {
     const row = element('div', { className }, ids.map(byId).filter(Boolean));
@@ -187,12 +188,33 @@ function prepareGiftTabs(panel, copy) {
 function prepareContributionTabs(panel, copy) {
   const cardBody = panel.querySelector('.p-4.space-y-4');
   if (!cardBody) return;
+  let activateReports;
   const tabs = featureTabs({ id: 'contribution-workspace', labels: [
     { id: 'target-time', label: copy.contributionTabs[0] },
-  ]});
+    { id: 'upgrades', label: copy.contributionTabs[1] },
+  ], onChange(tab) {
+    const url = new URL(location.href);
+    if (url.searchParams.get('tool') !== 'contribution') return;
+    if (tab === 'upgrades' && url.hostname === 'sxstx.feiyastudio.com') {
+      location.assign('https://feiyastudio.com/?tool=contribution&section=upgrades');
+      return;
+    }
+    if (tab === 'upgrades') url.searchParams.set('section', tab);
+    else url.searchParams.delete('section');
+    if (url.href !== location.href) history.replaceState(history.state, '', url);
+    if (tab === 'upgrades') activateReports();
+  } });
   const nodes = Array.from(cardBody.children);
   cardBody.replaceChildren(tabs.tabList, ...tabs.panels);
   tabs.panels[0].append(...nodes);
+  activateReports = mountUpgradeReports(tabs.panels[1]);
+
+  window.addEventListener('sxstx:tool-change', (event) => {
+    if (event.detail?.tool !== 'contribution') return;
+    const upgrades = new URLSearchParams(location.search).get('section') === 'upgrades';
+    if (upgrades && event.detail.upgradeReport) activateReports(event.detail.upgradeReport);
+    tabs.activate(upgrades ? 'upgrades' : 'target-time');
+  });
 }
 
 function updateLabels(root, tool) {

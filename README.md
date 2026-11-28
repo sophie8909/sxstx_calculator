@@ -1,6 +1,6 @@
 # 杖劍傳說計算機
 
-Production: https://sxstx.feiyastudio.com/
+Production: https://feiyastudio.com/
 
 ## Canonical data source
 
@@ -46,6 +46,28 @@ Records stay in this browser's local storage. They are not exported files or clo
 
 Production CSV/JSON datasets must not be committed to Git. UI translations, icons/images, CSS tokens, and small inline test fixtures are not production game datasets and remain in the repository.
 
+### Player upgrade reports
+
+Players submit through [資料貢獻 → 升級需求](https://feiyastudio.com/?tool=contribution&section=upgrades). A report covers one season and one category. Each row records the total cost to go from its current level to the next level. An empty cell means that cost was not reported. Confirmed reports go to the private Cloudflare D1 database, and the calculator continues to read the canonical Google data.
+
+The owner can open Cloudflare **D1 → sxstx-upgrade-reports → Console** and view pending rows with:
+
+~~~sql
+SELECT report.id, report.created_at,
+       json_extract(report.payload, '$.season') AS season,
+       json_extract(report.payload, '$.category') AS category,
+       row.value AS costs
+FROM upgrade_reports AS report, json_each(report.payload, '$.rows') AS row
+WHERE report.review_status = 'pending'
+ORDER BY report.created_at, report.id, row.key;
+~~~
+
+After checking a report against the game, apply any verified values to the matching Google sheet, preserving formulas and other rows. Mark the report accepted or rejected only after reviewing all its rows. Use the actual report ID in place of the placeholder.
+
+~~~sql
+UPDATE upgrade_reports SET review_status = 'accepted' WHERE id = 'REPORT_ID';
+~~~
+
 ## Application architecture
 
 The frontend is one persistent application workspace rather than a long calculator page:
@@ -86,11 +108,24 @@ npm run build
 npm run dev
 ```
 
-The application remains a static Vite site compatible with GitHub Pages and the custom production domain. Canonical query routes are:
+The calculator frontend uses Vite. The production site and the upgrade-report API are served by Cloudflare Workers. Canonical query routes are:
 
 `/?tool=primordial`, `/?tool=equipment`, `/?tool=gift`, `/?tool=world-rally`, and `/?tool=contribution`.
 
 Browser back/forward and in-app tool changes use the History API without reloading the page.
+
+### Cloudflare deployment
+
+Run from the calculator repository with Wrangler authenticated on the Feiya Studio Cloudflare account:
+
+~~~bash
+npx wrangler@4.168.0 d1 migrations apply sxstx-upgrade-reports --remote
+npm run deploy:cloudflare
+~~~
+
+The deployment command builds the static bundle and deploys the Worker. The proxied apex CNAME keeps GitHub Pages as the origin for the shared Feiya Studio routes. The Worker serves the calculator homepage, its namespaced assets, and the reporting endpoint. Other paths, including the studio homepage and the shared sitemap, use the existing origin. The legacy subdomain still uses its existing GitHub Pages redirect and recovery page.
+
+For local end-to-end testing, apply the migrations without the remote flag and run `npx wrangler@4.168.0 dev`. Vite alone serves the frontend during development.
 
 ## Approved fantasy visual system
 

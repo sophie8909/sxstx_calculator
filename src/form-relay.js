@@ -32,11 +32,9 @@ const RELIC_SERIES_SHEET = { id: '1boxKipNVI-tCaJEaX-AoOTijEgKcxKfilhbtxkLbX-E',
 const SERVER_DATA_GIDS = new Set(['1981289603', '859085671']);
 
 const FALLBACK_SERVERS = ['台港澳'];
-const EXP_REQUIRED_SUBMIT_TIMEOUT_MS = 15000;
 let serverRowsCache = null;
 let dungeonNameRowsCache = null;
 let relicSeriesNamesCache = null;
-let expRequiredSubmitTimer = null;
 
 function getInitialContext() {
   const params = new URLSearchParams(window.location.search);
@@ -210,44 +208,6 @@ function showFeedback(message, type = 'info') {
   } else {
     feedback.classList.add('status-panel--info');
   }
-}
-
-function showExpRequiredFeedback(message, type = 'info') {
-  const feedback = document.getElementById('exp-required-feedback');
-  if (!feedback) return;
-
-  feedback.textContent = message;
-  feedback.className = 'status-panel mt-4 px-4 py-3 text-sm';
-
-  if (type === 'success') {
-    feedback.classList.add('status-panel--success');
-  } else if (type === 'error') {
-    feedback.classList.add('status-panel--error');
-  } else {
-    feedback.classList.add('status-panel--info');
-  }
-}
-
-function setExpRequiredSubmitting(isSubmitting) {
-  const submitButton = document.getElementById('exp-required-submit-btn');
-  if (!submitButton) return;
-
-  submitButton.disabled = isSubmitting;
-  submitButton.classList.toggle('opacity-60', isSubmitting);
-  submitButton.classList.toggle('cursor-not-allowed', isSubmitting);
-  submitButton.textContent = isSubmitting ? t('exp_required_submitting') : t('exp_required_submit');
-}
-
-function resetExpRequiredForm() {
-  const levelInput = document.getElementById('exp-required-level');
-  const valueInput = document.getElementById('exp-required-value');
-  if (levelInput) levelInput.value = '';
-  if (valueInput) valueInput.value = '';
-}
-
-function collapseExpRequiredForm() {
-  document.getElementById('exp-required-inline-card')?.classList.add('hidden');
-  document.getElementById('exp-required-feedback')?.classList.add('hidden');
 }
 
 function getRelayFormState() {
@@ -586,89 +546,14 @@ function submitRelayForm() {
   }
 }
 
-function applyExpRequiredPrefill(detail = {}) {
-  const card = document.getElementById('exp-required-inline-card');
-  const seasonSelect = document.getElementById('exp-required-season');
-  const levelInput = document.getElementById('exp-required-level');
-  const valueInput = document.getElementById('exp-required-value');
-
-  if (seasonSelect && detail.season) {
-    const season = String(detail.season).toUpperCase();
-    if (Array.from(seasonSelect.options).some((option) => option.value === season)) {
-      seasonSelect.value = season;
-    }
-  }
-  if (levelInput && detail.level !== undefined) levelInput.value = detail.level;
-  if (valueInput && detail.requiredExp !== undefined) valueInput.value = detail.requiredExp;
-  document.getElementById('exp-required-feedback')?.classList.add('hidden');
-  card?.classList.remove('hidden');
-  card?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-}
-
-function getExpRequiredSubmissionState() {
-  const season = document.getElementById('exp-required-season')?.value || '';
-  const level = document.getElementById('exp-required-level')?.value || '';
-  const requiredExp = document.getElementById('exp-required-value')?.value || '';
-
-  if (!season || !level || requiredExp === '') {
-    showExpRequiredFeedback(t('relay_validation_required'), 'error');
-    return null;
-  }
-
-  const numericLevel = Number(level);
-  const numericRequiredExp = Number(requiredExp);
-  if (!Number.isFinite(numericLevel) || numericLevel < 0 || !Number.isFinite(numericRequiredExp) || numericRequiredExp < 0) {
-    showExpRequiredFeedback(t('relay_validation_required'), 'error');
-    return null;
-  }
-
-  return { season, level, requiredExp };
-}
-
-function submitExpRequiredForm() {
-  const form = document.getElementById('exp-required-google-form');
-  if (window.__expRequiredSubmitting || !form) return;
-
-  const state = getExpRequiredSubmissionState();
-  if (!state) return;
-
-  document.getElementById('field-exp-required-season').value = state.season;
-  document.getElementById('field-exp-required-level').value = state.level;
-  document.getElementById('field-exp-required-value').value = state.requiredExp;
-
-  window.__expRequiredSubmitting = true;
-  setExpRequiredSubmitting(true);
-  showExpRequiredFeedback(t('relay_submit_pending'), 'info');
-
-  clearTimeout(expRequiredSubmitTimer);
-  expRequiredSubmitTimer = setTimeout(() => {
-    if (!window.__expRequiredSubmitting) return;
-    window.__expRequiredSubmitting = false;
-    setExpRequiredSubmitting(false);
-    showExpRequiredFeedback(t('exp_required_submit_failed'), 'error');
-  }, EXP_REQUIRED_SUBMIT_TIMEOUT_MS);
-
-  try {
-    form.submit();
-  } catch (error) {
-    clearTimeout(expRequiredSubmitTimer);
-    window.__expRequiredSubmitting = false;
-    setExpRequiredSubmitting(false);
-    showExpRequiredFeedback(t('exp_required_submit_failed'), 'error');
-  }
-}
-
 async function init() {
   await initLanguage();
   applyRelayTranslations();
   await loadSeasonOptions();
-  for (const id of ['relay-season', 'exp-required-season']) {
-    fillSeasonSelect(document.getElementById(id), { uppercase: true });
-  }
+  fillSeasonSelect(document.getElementById('relay-season'), { uppercase: true });
 
   const dateInput = document.getElementById('relay-date');
   const submitButton = document.getElementById('relay-submit-btn');
-  const expRequiredIframe = document.querySelector('iframe[name="exp-required-form-target"]');
 
   if (dateInput) {
     dateInput.value = getTodayDateString();
@@ -682,11 +567,6 @@ async function init() {
   applyCategoryDescriptionLock();
 
   submitButton?.addEventListener('click', submitRelayForm);
-  document.getElementById('exp-required-submit-btn')?.addEventListener('click', submitExpRequiredForm);
-  window.addEventListener('expRequiredFormPrefill', (event) => {
-    applyExpRequiredPrefill(event.detail || {});
-  });
-  window.addEventListener('expRequiredFormCollapse', collapseExpRequiredForm);
   document.getElementById('relay-server-manual-toggle')?.addEventListener('click', syncManualServerVisibility);
   document.getElementById('relay-server-name')?.addEventListener('change', syncSelectedServerNumber);
   document.getElementById('relay-description-category')?.addEventListener('change', applyCategoryDescriptionLock);
@@ -698,17 +578,6 @@ async function init() {
       event.preventDefault();
       submitRelayForm();
     }
-  });
-
-  expRequiredIframe?.addEventListener('load', () => {
-    if (!window.__expRequiredSubmitting) return;
-
-    clearTimeout(expRequiredSubmitTimer);
-    window.__expRequiredSubmitting = false;
-    setExpRequiredSubmitting(false);
-    showExpRequiredFeedback(t('exp_required_submit_success'), 'success');
-    resetExpRequiredForm();
-    setTimeout(collapseExpRequiredForm, 1800);
   });
 
   window.addEventListener('languagechange', () => {
@@ -725,9 +594,7 @@ async function init() {
     if (Number(event.detail?.gid) === getSheetDefinition('seasonScore').gid) {
       try {
         await loadSeasonOptions();
-        for (const id of ['relay-season', 'exp-required-season']) {
-          fillSeasonSelect(document.getElementById(id), { uppercase: true });
-        }
+        fillSeasonSelect(document.getElementById('relay-season'), { uppercase: true });
         await fillDungeonOptions();
         await fillRelicSeriesOptions();
       } catch (error) {

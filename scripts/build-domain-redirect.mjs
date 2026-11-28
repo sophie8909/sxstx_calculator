@@ -31,6 +31,5 @@ for (const [file, path] of [
 
 const legacy = new URL('legacy.html', dist);
 const html = (await readFile(legacy, 'utf8'))
-  .replace('content="index, follow"', 'content="noindex, follow"')
-  .replace('href="https://sxstx.feiyastudio.com/"', 'href="https://feiyastudio.com/"');
+  .replace('content="index, follow"', 'content="noindex, follow"');
 await writeFile(legacy, html);

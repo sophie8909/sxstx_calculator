@@ -1413,12 +1413,7 @@ function updateExpRequiredFormButton(currentLevel, targetLevel) {
   if (!button) return;
 
   const missingLevel = getMissingCharacterExpLevel(currentLevel, targetLevel);
-  const wasVisible = !button.classList.contains('hidden');
   button.classList.toggle('hidden', missingLevel === null);
-
-  if (wasVisible && missingLevel === null) {
-    window.dispatchEvent(new CustomEvent('expRequiredFormCollapse'));
-  }
 }
 
 function getExpRequiredFormDefaults() {
@@ -1427,21 +1422,14 @@ function getExpRequiredFormDefaults() {
   const missingLevel = getMissingCharacterExpLevel(currentLevel, targetLevel);
 
   return {
-    season: selectedSeason?.name || selectedSeason?.id?.toUpperCase() || '',
-    level: missingLevel === null ? '' : String(missingLevel),
-    requiredExp: '',
+    season: selectedSeason?.id || '',
+    level: missingLevel,
   };
 }
 
 function openExpRequiredFormInterface(event) {
   event?.preventDefault();
-  const card = document.getElementById('exp-required-inline-card');
-  if (card && !card.classList.contains('hidden')) {
-    window.dispatchEvent(new CustomEvent('expRequiredFormCollapse'));
-    return;
-  }
-
-  window.dispatchEvent(new CustomEvent('expRequiredFormPrefill', {
+  window.dispatchEvent(new CustomEvent('sxstx:open-upgrade-reports', {
     detail: getExpRequiredFormDefaults(),
   }));
 }
@@ -1676,7 +1664,7 @@ function bindTargetTimeFormToggle() {
   };
   const toolToPage = Object.fromEntries(Object.entries(pageToTool).map(([page, tool]) => [tool, page]));
 
-  const showPage = (page, shouldScroll = true, { updateHistory = true, replaceHistory = false } = {}) => {
+  const showPage = (page, shouldScroll = true, { updateHistory = true, replaceHistory = false, upgradeReport } = {}) => {
     const requestedPage = panels[page] ? page : toolToPage[normalizeTool(page)];
     const targetPage = panels[requestedPage] ? requestedPage : 'primordial';
     globalStore.update({ activeTool: pageToTool[targetPage] });
@@ -1697,16 +1685,21 @@ function bindTargetTimeFormToggle() {
       const tool = pageToTool[targetPage];
       const url = new URL(window.location.href);
       url.searchParams.set('tool', tool);
+      if (upgradeReport) url.searchParams.set('section', 'upgrades');
+      else if (tool !== 'contribution') url.searchParams.delete('section');
       window.history[replaceHistory ? 'replaceState' : 'pushState']({ tool }, '', `${url.pathname}${url.search}${url.hash}`);
       window.gtag?.('event', 'page_view', { page_title: `calculator:${tool}`, page_location: url.href });
     }
-    window.dispatchEvent(new CustomEvent('sxstx:tool-change', { detail: { tool: pageToTool[targetPage] } }));
+    window.dispatchEvent(new CustomEvent('sxstx:tool-change', { detail: { tool: pageToTool[targetPage], upgradeReport } }));
     if (shouldScroll) scrollToToggle();
   };
 
   navButtons.forEach((button) => {
     button.addEventListener('click', () => showPage(button.dataset.page || 'primordial'), { signal: controllerEvents.signal });
   });
+  window.addEventListener('sxstx:open-upgrade-reports', (event) => {
+    showPage('contribution', true, { upgradeReport: event.detail });
+  }, { signal: controllerEvents.signal });
   window.addEventListener('popstate', () => {
     const tool = normalizeTool(new URLSearchParams(window.location.search).get('tool'));
     showPage(toolToPage[tool], false, { updateHistory: false });
@@ -3518,7 +3511,7 @@ function isCalculatorInput(input) {
   return Boolean(input?.id && (
     input.id === 'job-select'
     || input.closest('#calculator-page-content, #fragment-calculator-panel, #gift-calculator-panel')
-  ) && !input.closest('#exp-required-inline-card'));
+  ));
 }
 
 function bindGlobalHandlers(containers) {

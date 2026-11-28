@@ -69,13 +69,14 @@ test('shared controls and design tokens are centralized', async () => {
 });
 
 
-test('contribution workspace keeps only the server and time tab', async () => {
+test('contribution workspace keeps server reporting and supports a direct upgrade-report link', async () => {
   const shell = await read('src/app/shell.js');
   const contributionBlock = shell.match(/function prepareContributionTabs[\s\S]*?\r?\n}\r?\n\r?\nfunction updateLabels/)?.[0] || '';
   assert.match(contributionBlock, /id: 'target-time'/);
-  assert.doesNotMatch(contributionBlock, /id: 'experience'|id: 'other'|unavailableTitle/);
-  assert.equal((shell.match(/contributionTabs:/g) || []).length, 5);
-  assert.doesNotMatch(shell, /contributionTabs: \[[^\]]*升級經驗/);
-  assert.doesNotMatch(shell, /contributionTabs: \[[^\]]*升级经验/);
-  assert.doesNotMatch(shell, /contributionTabs: \[[^\]]*Upgrade EXP/);
+  assert.match(contributionBlock, /id: 'upgrades'/);
+  assert.match(contributionBlock, /mountUpgradeReports\(tabs.panels\[1\]\)/);
+  assert.match(contributionBlock, /URLSearchParams\(location.search\).get\('section'\) === 'upgrades'/);
+  assert.match(shell, /contributionTabs: \['伺服器與時間', '升級需求'\]/);
+  assert.match(shell, /contributionTabs: \['服务器与时间', '升级需求'\]/);
+  assert.match(shell, /contributionTabs: \['Server & time', 'Upgrade costs'\]/);
 });
