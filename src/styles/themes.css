@@ -139,3 +139,39 @@
   --color-surface-raised: #3b2c4c;
   --color-border-strong: #9275aa;
 }
+
+:root[data-theme="dark"][data-visual-theme="christmas"] {
+  --page-bg: #0a211c;
+  --page-bg-secondary: #152e28;
+  --surface: rgba(21, 49, 42, .97);
+  --surface-soft: #1a3b33;
+  --surface-lavender: #204439;
+  --surface-pink: #432e35;
+  --surface-blue: #1c3948;
+  --surface-gold: #433923;
+  --primary: #92e1b5;
+  --primary-strong: #c6f4d9;
+  --primary-soft: #23503f;
+  --secondary: #ffa5b6;
+  --secondary-soft: #5c303d;
+  --sky: #9ad8f2;
+  --sky-soft: #264555;
+  --gold: #f5ce7b;
+  --gold-soft: #594326;
+  --text: #e3f5ea;
+  --text-strong: #fff9ea;
+  --text-muted: #b6cec1;
+  --border: #486f5e;
+  --border-pink: #82515e;
+  --border-gold: #8e703b;
+  --success: #91e6ad;
+  --warning: #ffd18a;
+  --danger: #ffa2a7;
+  --metric-default-bg: linear-gradient(135deg, var(--surface-lavender), var(--surface-soft));
+  --metric-info-bg: linear-gradient(135deg, var(--surface-blue), var(--surface-soft));
+  --metric-shortage-bg: linear-gradient(135deg, var(--secondary-soft), var(--surface-pink));
+  --metric-overflow-bg: linear-gradient(135deg, var(--surface-gold), var(--surface-pink));
+  --metric-success-bg: linear-gradient(135deg, var(--primary-soft), var(--surface-lavender));
+  --color-surface-raised: #24483d;
+  --color-border-strong: #709b85;
+}

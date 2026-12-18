@@ -1,9 +1,16 @@
 import { resolve } from 'node:path';
 import { defineConfig } from 'vite';
+import { restoreTheme, themeSettings } from './src/themePreferences.js';
 
 export default defineConfig(({ mode }) => ({
   base: '/',
   plugins: [{
+    name: 'calculator-theme',
+    transformIndexHtml(html) {
+      const script = `<script>(${restoreTheme})(${JSON.stringify(themeSettings)})</script>`;
+      return html.replace('<!-- theme-before-paint -->', script);
+    },
+  }, {
     name: 'calculator-social-image',
     transformIndexHtml: {
       order: 'post',

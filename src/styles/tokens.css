@@ -142,3 +142,36 @@
   --shadow-floating: 0 12px 32px rgba(67, 42, 103, .18);
   --shadow-control: 0 3px 10px rgba(67, 42, 103, .1);
 }
+
+:root[data-visual-theme="christmas"] {
+  --page-bg: #edf6f1;
+  --page-bg-secondary: #fff6e6;
+  --surface: rgba(255, 254, 249, .97);
+  --surface-soft: #f6fbf6;
+  --surface-lavender: #e1f1e8;
+  --surface-pink: #fce9e6;
+  --surface-blue: #e3f2f7;
+  --surface-gold: #fff3d5;
+  --primary: #146344;
+  --primary-strong: #0c4835;
+  --primary-soft: #d2ebdf;
+  --secondary: #a32340;
+  --secondary-soft: #f9dce0;
+  --sky: #346887;
+  --sky-soft: #daedf6;
+  --gold: #8b5b10;
+  --gold-soft: #ffe6a6;
+  --text: #244637;
+  --text-strong: #113929;
+  --text-muted: #496459;
+  --border: #b4d4c1;
+  --border-pink: #e6babe;
+  --border-gold: #dbb66e;
+  --success: #17603e;
+  --warning: #86520c;
+  --danger: #aa2338;
+  --color-border-strong: #72a48c;
+  --shadow-card: 0 8px 24px rgba(20, 71, 53, .09), 0 2px 6px rgba(149, 92, 20, .07);
+  --shadow-floating: 0 12px 32px rgba(13, 72, 49, .17);
+  --shadow-control: 0 3px 10px rgba(13, 72, 49, .08);
+}
