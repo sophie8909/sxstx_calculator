@@ -2,6 +2,7 @@ import {
   getCharacterCumulativeExpFromTable,
   getCostDelta,
 } from './upgradeCost.js';
+import { assertTargetLevel, isValidTargetLevel } from './targetLevels.js';
 import { calculateRemainingExperience } from './experience.js';
 
 function addMaterialDelta(target, delta) {
@@ -33,15 +34,20 @@ function addMaterialErrors(target, missingMaterials, seasonId) {
   });
 }
 
+const categoryMaterials = {
+  character: ['exp'], equipment: ['stoneOre', 'rola'], skill: ['essence'],
+  pet: ['freezeDried'], relic: ['sand', 'rola'],
+};
+
 function getExpectedMaterials(categoryId) {
-  if (categoryId === 'relic') return ['sand', 'rola'];
-  if (categoryId.startsWith('equipment_')) return ['stoneOre', 'rola'];
-  if (categoryId.startsWith('skill_')) return ['essence'];
-  if (categoryId.startsWith('pet')) return ['freezeDried'];
+  if (categoryId.startsWith('equipment_')) return categoryMaterials.equipment;
+  if (categoryId.startsWith('skill_')) return categoryMaterials.skill;
+  if (categoryId.startsWith('pet')) return categoryMaterials.pet;
   return [];
 }
 
 function scoreLevel(level, threshold, multiplier) {
+  assertTargetLevel(level);
   const value = Number(level);
   if (!Number.isFinite(value) || value <= threshold) return 0;
   return (value - threshold) * multiplier;
@@ -170,7 +176,7 @@ export function expCalculation({
   now = Date.now(),
 }) {
   const table = cumulativeCostData.character;
-  if (!table || !table.length || !Number.isFinite(currentLevel)) {
+  if (!isValidTargetLevel(targetLevel) || !table || !table.length || !Number.isFinite(currentLevel)) {
     return { levelupTs: NaN, minutesNeeded: 0, expNeeded: NaN };
   }
   const normalizedCurrentLevel = Math.max(0, Math.floor(Number(currentLevel) || 0));
@@ -325,13 +331,22 @@ export function calculateUpgradeResults(input, context) {
     speedupState,
     targets,
   } = input;
+  const levels = Object.values(targets).flatMap((value) =>
+    value && typeof value === 'object' ? Object.values(value) : [value]);
+  if (!levels.every(isValidTargetLevel)) return { error: context.messages?.invalidTarget || 'Invalid target level' };
   const now = input.now ?? Date.now();
 
+  // A failed sheet cannot contribute a reliable total, including shared materials.
+  for (const key of context.missingFiles || []) {
+    const category = key.replace(/UpgradeCosts$/, '');
+    const affected = categoryMaterials[category] || [];
+    for (const id of affected) materialErrors[id] = { seasonId, unavailable: true, ranges: [] };
+  }
   const targetHours = bedProgress.targetTime
     ? Math.max(0, (new Date(bedProgress.targetTime).getTime() - now) / 36e5)
     : 0;
   const targetBonusHours = getSpeedupHoursForHours(targetHours, speedupState, speedupHoursPerUse);
-  const reachableLevel = computeReachableCharacterLevel({
+  const reachableLevel = context.missingFiles?.includes('characterUpgradeCosts') ? null : computeReachableCharacterLevel({
     cumulativeCostData,
     currentLevel: bedProgress.currentLevel,
     ownedExp: bedProgress.ownedExp,
@@ -345,6 +360,9 @@ export function calculateUpgradeResults(input, context) {
   const primordialStar = convertPrimordialStar(score, seasonScore, seasonId);
   const primordialStarTotal = (primordial.accumulated || 0) + primordialStar;
 
+  if (relicDistribution.some(({ count }) => !Number.isSafeInteger(count) || count < 0 || count > 20)) {
+    return { error: context.messages?.relicCountError || 'Invalid relic count' };
+  }
   let relicCount = 0;
   const currentRelicLevels = [];
   relicDistribution.forEach(({ level, count }) => {
@@ -362,7 +380,7 @@ export function calculateUpgradeResults(input, context) {
     hasInput = true;
 
     const { materials: delta, estimatedRanges, missingMaterials } = getCostDelta(
-      cumulativeCostData.relic, currentLevel, targetLevel, { expectedMaterials: getExpectedMaterials('relic') },
+      cumulativeCostData.relic, currentLevel, targetLevel, { expectedMaterials: categoryMaterials.relic },
     );
     addMaterialDelta(required, delta);
     mergeEstimateHints(estimated, delta, estimatedRanges);

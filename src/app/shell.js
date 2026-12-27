@@ -1,3 +1,4 @@
+import { validateTargetInput, validateTargetInputs } from '../ui/targetValidation.js';
 import { normalizeTool } from './router.js';
 import { confirmationNotice, element, featureTabs, navButton } from '../shared/components.js';
 import { applyVisualThemePreference } from '../theme.js';
@@ -110,7 +111,7 @@ function preparePrimordialTabs(panel, copy) {
   ['primordial-star-card', 'target-levels-card'].forEach((id) => tabs.panels[0].append(byId(id)));
   const experienceTarget = element('label', { className: 'section-card independent-character-target' }, [
     element('span', { text: copy.characterTarget }),
-    element('input', { id: 'character-exp-target', type: 'number', min: '0', step: '1', inputMode: 'numeric' }),
+    element('input', { id: 'character-exp-target', type: 'text', inputMode: 'numeric' }),
   ]);
   tabs.panels[1].append(experienceTarget, byId('character-exp-card'));
   const resourcePanel = tabs.panels[2];
@@ -129,20 +130,22 @@ function preparePrimordialTabs(panel, copy) {
 
   const actions = element('div', { className: 'transfer-actions' });
   const characterButton = element('button', { type: 'button', className: 'btn-secondary', text: copy.applyCharacter });
-  const allButton = element('button', { type: 'button', className: 'btn-primary', text: copy.applyAll });
+  const allButton = element('button', { id: 'target-apply-all', type: 'button', className: 'btn-primary', text: copy.applyAll });
   actions.append(characterButton, allButton);
   tabs.panels[0].append(actions);
-  const applyRecommendation = () => document.getElementById('target-recommendation-type')?.dispatchEvent(new Event('change', { bubbles: true }));
   characterButton.addEventListener('click', () => {
-    applyRecommendation();
     const source = document.getElementById('target-character');
+    if (source && !validateTargetInput(source)) return;
     const destination = document.getElementById('character-exp-target');
-    if (source?.value && destination) destination.value = source.value;
+    if (source?.value && destination) {
+      destination.value = source.value;
+      destination.dispatchEvent(new Event('input', { bubbles: true }));
+    }
     tabs.activate('experience');
     panel.prepend(confirmationNotice(copy.characterApplied));
   });
   allButton.addEventListener('click', () => {
-    applyRecommendation();
+    if (!validateTargetInputs()) return;
     tabs.activate('resources');
     panel.prepend(confirmationNotice(copy.allApplied));
   });

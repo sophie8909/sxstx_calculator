@@ -22,8 +22,8 @@ function fixture(saved, tool = 'primordial') {
     localStorage: { getItem: () => storage, setItem: (_, value) => { storage = value; } },
     document: { getElementById: (id) => fields.get(id), querySelectorAll: () => [...fields.values()] },
     globalStore: { getState: () => ({ activeTool: tool }) },
-    state: { seasonId: 's2', missingFiles: [] },
-    isAppLoading: false,
+    state: { seasonId: 's2', loadedSeason: 's2', missingFiles: [] },
+    flushInputUpdates() {}, isAppLoading: false,
     hasCompletedInitialLoad: false,
     setFeatureLoading() {}, setGlobalDataStatus() {}, t: (key) => key,
     loadDataForSeason: async () => {}, preprocessCostData() {}, bindTooltipLayers() {},
@@ -94,4 +94,41 @@ test('direct equipment route restores quantity and fee settings for calculation'
   };
   await f.context.initializeActiveFeature({}, saved);
   assert.equal(weapon.value, 'sword');
+});
+
+test('late S2 initialization cannot repaint S3 results or status, even on rejection', async () => {
+  for (const fail of [false, true]) {
+    const { context } = fixture({});
+    const pending = Promise.withResolvers();
+    const events = [];
+    context.loadDataForSeason = (season) => season === 's2' ? pending.promise : true;
+    context.renderResults = () => events.push('results');
+    context.setGlobalDataStatus = (status) => events.push(status);
+    const old = context.initializeActiveFeature({});
+    context.state.seasonId = context.state.loadedSeason = 's3';
+    await context.initializeActiveFeature({});
+    if (fail) pending.reject(Error('old failure'));
+    else pending.resolve(true);
+    await old;
+    assert.deepEqual(events, ['results', 'ready']);
+  }
+});
+
+test('cost-only retry retains edits made while waiting and does not remount the form', async () => {
+  const f = fixture({ 'target-character': '80' });
+  const input = f.field('target-character');
+  const pending = Promise.withResolvers();
+  f.context.state.missingFiles = ['petUpgradeCosts'];
+  f.context.loadDataForSeason = async (season, active, retry) => {
+    assert.equal(retry, true);
+    await pending.promise;
+    f.context.state.missingFiles = [];
+    return active();
+  };
+  f.context.renderAll = () => assert.fail('cost retry remounted the form');
+  const result = f.context.initializeActiveFeature({}, f.saved(), { retryMissing: true });
+  input.value = '100';
+  pending.resolve();
+  await result;
+  assert.equal(f.saved()['target-character'], '100');
 });

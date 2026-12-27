@@ -108,6 +108,7 @@ function formatEstimateText(estimatedRanges = []) {
 
 function formatMissingCostText(error) {
   if (typeof error === 'string') return error;
+  if (error.unavailable) return t('data_status_unavailable');
   const ranges = (error.ranges || []).map(({ from, to }) =>
     from + ' → ' + (to + 1)
   ).join(t('list_separator'));
@@ -203,7 +204,23 @@ export function renderTargetLevels(container) {
   const layoutSelect = el('select', ['hidden']); layoutSelect.id = 'target-level-layout-mode'; ['compact', 'detailed'].forEach((mode) => { const option = el('option'); option.value = mode; option.textContent = t('target_layout_' + mode); layoutSelect.appendChild(option); }); layoutSelect.value = layoutMode; container.appendChild(layoutSelect);
   ['compact', 'detailed'].forEach((mode) => { const button = el('button', ['target-layout-mode-btn', 'rounded-full', 'px-3', 'py-1', 'text-sm', 'font-semibold']); button.type = 'button'; button.dataset.mode = mode; button.textContent = t('target_layout_' + mode); button.setAttribute('aria-pressed', String(layoutMode === mode)); selector.appendChild(button); });
   container.appendChild(selector);
-  const makeGroup = (id, label, readOnly = false, extra = '') => { const group = createInputGroup(id, label, readOnly ? t('readonly_badge') : t('target_placeholder'), false, extra); const input = group.querySelector('input'); if (readOnly) { setReadOnlyField(input); group.classList.add('field-group'); const fieldLabel = group.querySelector('label'); fieldLabel.classList.add('field-label-row'); fieldLabel.insertAdjacentHTML('beforeend', getReadonlyBadgeHtml()); } return group; };
+  const makeGroup = (id, label, readOnly = false, extra = '') => {
+    const group = createInputGroup(id, label, readOnly ? t('readonly_badge') : t('target_placeholder'), false, extra);
+    const input = group.querySelector('input');
+    if (readOnly) {
+      setReadOnlyField(input);
+      group.classList.add('field-group');
+      const fieldLabel = group.querySelector('label');
+      fieldLabel.classList.add('field-label-row');
+      fieldLabel.insertAdjacentHTML('beforeend', getReadonlyBadgeHtml());
+    } else {
+      // Keep malformed pasted text visible instead of letting number inputs silently erase it.
+      input.type = 'text';
+      input.inputMode = 'numeric';
+      input.dataset.targetLevel = 'true';
+    }
+    return group;
+  };
   const makeScoredGroup = (id, label) => { const group = makeGroup(id, label); const score = el('div', ['text-xs', 'text-slate-500', 'mt-1']); score.dataset.targetScoreFor = id.replace('target-', ''); score.textContent = t('target_individual_score', { score: 0 }); group.appendChild(score); return group; };
   const common = el('div', ['grid', 'grid-cols-1', 'md:grid-cols-2']);
   common.appendChild(makeGroup('target-character', getTargetLabel('character'), false, '<div id=\"target-char-reachable-level\" class=\"text-xs text-gray-500 mt-1\">' + t('reachable_label', { value: '--' }) + '</div>'));
@@ -861,11 +878,18 @@ export function renderResults(containers, payload, missingFiles = [], options = 
   }
 
   if (missingFiles.length > 0) {
+    const labels = {
+      characterUpgradeCosts: 'target_character', equipmentUpgradeCosts: 'target_equipment_detailed_title',
+      skillUpgradeCosts: 'target_skill_detailed_title', petUpgradeCosts: 'target_pet_detailed_title',
+      relicUpgradeCosts: 'target_relic_detailed_title', resource: 'resource_data', seasonScore: 'season_score_data',
+    };
+    const files = missingFiles.map((key) => t(labels[key])).join(t('list_separator'));
     root.insertAdjacentHTML(
       'afterbegin',
       `<div class="notice-panel notice-panel--warning mb-3 text-sm">
         <h4 class="font-bold">${t('results_missing_files_title')}</h4>
-        <p>${t('summary_missing_data', { files: missingFiles.join(', ') })}</p>
+        <p>${t('summary_missing_data', { files })}</p>
+        <button type="button" class="data-retry-button" id="retry-missing-data">${t('data_status_retry')}</button>
        </div>`
     );
   }

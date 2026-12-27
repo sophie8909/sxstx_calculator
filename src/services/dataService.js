@@ -147,7 +147,7 @@ export function clearDataServiceMemoryCache(gid) {
   else requestCache.delete(Number(gid));
 }
 
-export function loadSheet(sheetKey, { refresh = false, timeoutMs } = {}) {
+export function loadSheet(sheetKey, { refresh = false, timeoutMs, isCurrent } = {}) {
   const definition = getSheetDefinition(sheetKey);
   if (refresh) requestCache.delete(definition.gid);
   if (!requestCache.has(definition.gid)) {
@@ -158,7 +158,7 @@ export function loadSheet(sheetKey, { refresh = false, timeoutMs } = {}) {
       {
         refresh,
         timeoutMs,
-        metadata: { sheetKey, sheet: definition.title, gid: definition.gid },
+        metadata: { sheetKey, sheet: definition.title, gid: definition.gid, isCurrent },
         validate: (text) => {
           const objects = rowsToObjects(parseCsvRows(text, definition), definition);
           parsed = { text, objects };
@@ -200,12 +200,12 @@ function loadPlayerUpgrades(season, refresh) {
   return request;
 }
 
-export async function loadReportedUpgradeRows(category, season, { refresh = false, refreshReports = refresh } = {}) {
+export async function loadReportedUpgradeRows(category, season, { refresh = false, refreshReports = refresh, isCurrent } = {}) {
   if (!Object.hasOwn(UPGRADE_REPORT_TYPES, category)) throw new RangeError('Unknown upgrade category: ' + category);
   const { sheetKey, fields, minLevel = 1 } = UPGRADE_REPORT_TYPES[category];
   const normalizedSeason = String(season || '').trim().toLowerCase();
   const [googleRows, playerUpgrades] = await Promise.all([
-    loadSheet(sheetKey, { refresh }),
+    loadSheet(sheetKey, { refresh, isCurrent }),
     loadPlayerUpgrades(normalizedSeason, refreshReports),
   ]);
   const rows = googleRows.filter((row) => row.season === normalizedSeason).map((row) => ({ ...row, category }));
@@ -253,17 +253,24 @@ export async function loadReportedUpgradeRows(category, season, { refresh = fals
   return { rows, reportedFields };
 }
 
-export async function loadUpgradeCosts(category, season) {
+export async function loadUpgradeCosts(category, season, isCurrent) {
   const categoryKey = String(category || '').trim();
-  const { rows } = await loadReportedUpgradeRows(categoryKey, season);
+  const { rows } = await loadReportedUpgradeRows(categoryKey, season, { isCurrent });
   return fillMissingUpgradeExperience(rows, categoryKey, season);
 }
 
-export async function loadUpgradeCostTablesForSeason(season) {
-  const entries = await Promise.all(Object.entries(UPGRADE_REPORT_TYPES).map(async ([category, { sheetKey }]) => (
-    [sheetKey, await loadUpgradeCosts(category, season)]
-  )));
-  return Object.fromEntries(entries);
+export async function loadUpgradeCostTablesForSeason(season, { previous = {}, missingFiles = [], isCurrent } = {}) {
+  const categories = Object.entries(UPGRADE_REPORT_TYPES);
+  const results = await Promise.allSettled(categories.map(([category, { sheetKey }]) =>
+    previous[sheetKey] ?? loadUpgradeCosts(category, season, isCurrent)
+  ));
+  const tables = {};
+  results.forEach((result, index) => {
+    const { sheetKey } = categories[index][1];
+    if (result.status === 'fulfilled') tables[sheetKey] = result.value;
+    else missingFiles.push(sheetKey);
+  });
+  return tables;
 }
 
 export async function loadServers() {

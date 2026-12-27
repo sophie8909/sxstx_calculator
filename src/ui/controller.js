@@ -45,6 +45,8 @@ import { loadRallyRules, loadServers, parseCsvRows } from '../services/dataServi
 import { getSheetDefinition } from '../services/sheetRegistry.js';
 import { CACHE_FALLBACK_EVENT, CACHE_UPDATED_EVENT, fetchTextWithCache } from '../services/dataCache.js';
 import { setReadOnlyField, summaryMetric } from '../shared/components.js';
+import { validateTargetInputs } from './targetValidation.js';
+import { isValidTargetLevel } from '../core/targetLevels.js';
 import { convertTargetLayout, convertRelicLayout, minimumFilledValue } from '../core/targetLayouts.js';
 import {
   buildPlayerNumber,
@@ -1045,13 +1047,14 @@ function getRecommendationForCurrentSeason(rows, type) {
   return rows.find((item) => item.season_id === currentSeason && item.type === type) || null;
 }
 
-async function renderPrimordialRecommendations() {
+async function renderPrimordialRecommendations(isCurrent = () => true) {
   const panel = document.getElementById('primordial-recommendation-panel');
   const fields = document.getElementById('primordial-recommendation-fields');
   if (!panel || !fields) return;
 
   const rows = await fetchPrimordialRecommendationRows();
 
+  if (!isCurrent()) return;
   fields.innerHTML = PRIMORDIAL_RECOMMENDATION_TIERS.map(([key, labelKey]) => {
     const label = t(labelKey);
     const row = getRecommendationForCurrentSeason(rows, key);
@@ -1077,7 +1080,10 @@ async function renderPrimordialRecommendations() {
 async function applyTargetRecommendation(type) {
   if (!type || type === 'custom') return;
 
+  const generation = activeFeatureGeneration;
   const rows = await fetchPrimordialRecommendationRows();
+  if (generation !== activeFeatureGeneration) return;
+  if (document.getElementById('target-recommendation-type')?.value !== type) return;
   const recommendation = getRecommendationForCurrentSeason(rows, type);
   if (!recommendation) return;
 
@@ -1085,19 +1091,6 @@ async function applyTargetRecommendation(type) {
     const input = document.getElementById(inputId);
     const value = recommendation[field];
     if (input && value !== '') input.value = value;
-  });
-  const detailedIds = {
-    equipment_level: ['target-equipment_main_weapon', 'target-equipment_off_weapon', 'target-equipment_helmet', 'target-equipment_armor', 'target-equipment_boots'],
-    skill_level: ['target-skill_combat1', 'target-skill_combat2', 'target-skill_combat3', 'target-skill_combat4', 'target-skill_arcane1', 'target-skill_arcane2', 'target-skill_arcane3', 'target-skill_arcane4'],
-    pet_level: ['target-pet1', 'target-pet2', 'target-pet3', 'target-pet4'],
-    relic_level: document.getElementById('target-relic-layout-mode')?.value === 'individual'
-      ? Array.from({ length: 20 }, (_, index) => 'target-relic-' + (index + 1))
-      : Array.from({ length: 5 }, (_, index) => 'target-relic-element-' + (index + 1)),
-  };
-  Object.entries(detailedIds).forEach(([field, ids]) => {
-    const value = recommendation[field];
-    if (value === '') return;
-    ids.forEach((id) => { const input = document.getElementById(id); if (input) input.value = value; });
   });
 }
 
@@ -1187,7 +1180,8 @@ function readBedProgressState() {
   const currentExpInput = readCurrentExpInput();
   const bedHourly = Math.max(0, parseFloat(document.getElementById('bed-exp-hourly')?.value) || 0);
   const experienceTarget = document.getElementById('character-exp-target')?.value;
-  const targetLevel = Math.max(0, parseInt(experienceTarget || document.getElementById('target-character')?.value, 10) || 0);
+  const rawTarget = experienceTarget || document.getElementById('target-character')?.value || '';
+  const targetLevel = isValidTargetLevel(rawTarget) ? Number(rawTarget) : NaN;
   const ownedExp = getLiveOwnedExp(
     currentLevel,
     currentExpInput.rawInput,
@@ -1239,11 +1233,18 @@ function updateSpeedupHints(nextLevelHours, targetHours) {
 }
 
 function refreshBedProgressSummary() {
+  if (!state.cumulativeCostData.character?.length || state.seasonUnavailable || state.loadedSeason !== state.seasonId) {
+    for (const id of ['bed-levelup-exp', 'bed-target-exp', 'bed-levelup-time', 'bed-target-eta']) {
+      const field = document.getElementById(id);
+      if (field) field.textContent = '--';
+    }
+    return;
+  }
   const { currentLevel, ownedExp, bedHourly, targetLevel } = readBedProgressState();
   const nextLevelTitle = document.getElementById('bed-levelup-summary-title');
   const targetLevelTitle = document.getElementById('bed-target-summary-title');
   if (nextLevelTitle) nextLevelTitle.textContent = t('levelup_summary_title', { level: currentLevel + 1 });
-  if (targetLevelTitle) targetLevelTitle.textContent = t('target_summary_title', { level: targetLevel });
+  if (targetLevelTitle) targetLevelTitle.textContent = t('target_summary_title', { level: Number.isFinite(targetLevel) ? targetLevel : '--' });
 
   const nextLevelBonusHours = getNextLevelSpeedupHours(currentLevel, ownedExp, bedHourly);
   const { levelupTs, minutesNeeded } = computeEtaToNextLevel(
@@ -1281,6 +1282,10 @@ function refreshBedProgressSummary() {
 
 function triggerRecalculate(containers) {
   if (isAppLoading) return;
+  if (state.seasonUnavailable || state.loadedSeason !== state.seasonId) {
+    saveAllInputs();
+    return;
+  }
   refreshBedProgressSummary();
   const payload = computeAll(containers);
   renderResults(containers, payload, state.missingFiles, { cacheFallback: state.cacheFallback });
@@ -1311,13 +1316,16 @@ function setGlobalDataStatus(status, message) {
 
 function bindDataCacheHandlers(containers) {
   window.addEventListener(CACHE_FALLBACK_EVENT, (event) => {
+    if (event.detail?.isCurrent?.() === false) return;
     state.cacheFallback = true;
     const sheet = event.detail?.sheet || 'Google data';
+    if (state.seasonUnavailable || state.missingFiles.length) return;
     setGlobalDataStatus('stale', `${sheet} refresh failed; showing cached data.`);
     if (containers?.results && globalStore.getState().activeTool === 'primordial') triggerRecalculate(containers);
   }, { signal: controllerEvents.signal });
 
   window.addEventListener(CACHE_UPDATED_EVENT, async (event) => {
+    if (event.detail?.isCurrent?.() === false) return;
     if (Number(event.detail?.gid) === getSheetDefinition('seasonScore').gid) {
       try {
         await loadSeasonOptions();
@@ -1345,7 +1353,7 @@ function bindDataCacheHandlers(containers) {
       }
     }
     const sheet = event.detail?.sheet || 'Google data';
-    setGlobalDataStatus('ready', `${sheet} refreshed.`);
+    if (!state.seasonUnavailable && !state.missingFiles.length) setGlobalDataStatus('ready', sheet + ' refreshed.');
     const serverGids = new Set([
       getSheetDefinition('servers').gid,
       getSheetDefinition('serverSubmissions').gid,
@@ -1398,10 +1406,11 @@ function updateExpRequirements(curLv, ownedExp, targetChar) {
   const elNext = document.getElementById('bed-levelup-exp');
   const elTarget = document.getElementById('bed-target-exp');
   if (elNext) elNext.textContent = remainingExp.toLocaleString();
-  if (elTarget) elTarget.textContent = targetRemainingExp.toLocaleString();
+  if (elTarget) elTarget.textContent = Number.isFinite(targetChar) ? targetRemainingExp.toLocaleString() : '--';
 }
 
 function getMissingCharacterExpLevel(currentLevel, targetLevel) {
+  if (!isValidTargetLevel(targetLevel)) return null;
   return findMissingUpgradeLevel(
     state.gameData.characterUpgradeCosts,
     currentLevel,
@@ -1522,6 +1531,52 @@ async function fetchTimePresetsFromSheet(dungeonPowerRows = []) {
   }
 }
 
+async function restoreSeasonOptions(containers, saved) {
+  const select = document.getElementById('season-select');
+  try {
+    await loadSeasonOptions({ refresh: Boolean(state.seasonUnavailable) });
+  } catch {
+    state.seasonUnavailable = true;
+    select.disabled = true;
+    let notice = document.getElementById('season-load-error');
+    if (!notice) {
+      notice = document.createElement('div');
+      notice.id = 'season-load-error';
+      notice.className = 'notice-panel notice-panel--warning';
+      notice.setAttribute('role', 'alert');
+      select.after(notice);
+    }
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'data-retry-button';
+    retry.textContent = t('data_status_retry');
+    const message = document.createElement('span');
+    message.dataset.i18n = 'season_load_failed';
+    message.textContent = t('season_load_failed');
+    retry.dataset.i18n = 'data_status_retry';
+    notice.replaceChildren(message, retry);
+    retry.addEventListener('click', async () => {
+      retry.disabled = true;
+      flushInputUpdates();
+      const latest = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+      if (!await restoreSeasonOptions(containers, latest)) return;
+      globalStore.update({ seasonId: state.seasonId });
+      try {
+        await initGlobalContext(containers, latest);
+      } catch (error) {
+        console.warn('[global context]', error);
+      }
+      initializeActiveFeature(containers, latest);
+    }, { once: true, signal: controllerEvents.signal });
+    return false;
+  }
+  document.getElementById('season-load-error')?.remove();
+  state.seasonUnavailable = false;
+  select.disabled = false;
+  initSeasonSelector(containers, saved);
+  return true;
+}
+
 function initSeasonSelector(containers, saved = null) {
   const seasonSelector = document.getElementById('season-select');
   if (!seasonSelector) return;
@@ -1549,7 +1604,6 @@ function initSeasonSelector(containers, saved = null) {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(latest));
 
     await handleSeasonChange(containers);
-    updateTargetTimeFormDefaults();
   }, { signal: controllerEvents.signal });
 }
 
@@ -1964,8 +2018,9 @@ function updateEquipmentSeasonScore() {
   updateEquipmentSeasonScoreWarnings(selectedEquipment);
 }
 
-async function initEquipmentSeasonScore(saved = {}) {
+async function initEquipmentSeasonScore(saved = {}, isCurrent = () => true) {
   await loadEquipmentSeasonScoreData();
+  if (!isCurrent()) return;
   const emptyOption = `<option value="">${t('equipment_no_current_season_options')}</option>`;
 
   EQUIPMENT_SLOT_IDS.forEach((slotId) => {
@@ -2904,8 +2959,13 @@ async function initDungeonFragmentYield(saved = {}) {
 }
 
 function readTargetDomValues() {
+  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
   const values = {};
-  document.querySelectorAll('[id^="target-"]').forEach((input) => { values[input.id] = input.value; });
+  document.querySelectorAll('[data-target-level]').forEach((input) => {
+    if (input.value !== '' || Object.hasOwn(saved, input.id) || !input.closest('.hidden')) {
+      values[input.id] = input.value;
+    }
+  });
   return values;
 }
 
@@ -3262,7 +3322,7 @@ async function initWorldRally() {
   if (!panel.classList.contains('hidden')) renderWorldRallyFromGlobalState();
 }
 
-async function initTargetTimeControls(containers) {
+async function initTargetTimeControls(containers, isCurrent = () => true) {
   const presetSel = document.getElementById('target-time-preset');
   const displayBox = document.getElementById('target-time-display');
   const customInput = document.getElementById('target-time-custom');
@@ -3273,6 +3333,7 @@ async function initTargetTimeControls(containers) {
   const dungeonPowerRows = await fetchDungeonPowerRows();
   const allPresets = await fetchTimePresetsFromSheet(dungeonPowerRows);
   await fetchServerRows();
+  if (!isCurrent()) return;
   const selectedServerRow = getSelectedServerRow();
   const selectedSeasonId = normalizeSeasonId(state.seasonId);
 
@@ -3585,6 +3646,7 @@ function bindGlobalHandlers(containers) {
     if (t.tagName === 'INPUT') markTargetRecommendationCustom(t);
     if (t.id === 'target-recommendation-type') {
       saveAllInputs();
+      if (t.value !== 'custom') switchTargetLayout(containers, 'compact');
       applyTargetRecommendation(t.value).then(() => triggerRecalculate(containers));
       return;
     }
@@ -3640,6 +3702,24 @@ function bindGlobalHandlers(containers) {
       return;
     }
 
+    const retry = e.target.closest('#retry-missing-data');
+    if (retry) {
+      retry.disabled = true;
+      saveAllInputs();
+      initializeActiveFeature(containers, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'), { retryMissing: true });
+      return;
+    }
+
+    if (e.target.closest('#target-apply-all')) {
+      if (!validateTargetInputs()) return;
+      if (document.getElementById('target-level-layout-mode')?.value === 'compact') {
+        const values = readTargetDomValues();
+        applyTargetDomValues(convertTargetLayout(values, 'compact', 'detailed', 'element', { applyAll: true }));
+      }
+      triggerRecalculate(containers);
+      return;
+    }
+
     const targetLayoutButton = e.target.closest('.target-layout-mode-btn');
     if (targetLayoutButton) {
       switchTargetLayout(containers, targetLayoutButton.dataset.mode);
@@ -3689,9 +3769,16 @@ function renderFeatureUnavailable(tool, error, retry) {
 }
 
 let activeFeatureGeneration = 0;
-async function initializeActiveFeature(containers, saved = {}, { refresh = false } = {}) {
+async function initializeActiveFeature(containers, saved = {}, { refresh = false, retryMissing = false } = {}) {
   const tool = globalStore.getState().activeTool || readToolFromLocation();
   const generation = ++activeFeatureGeneration;
+  const seasonId = state.seasonId;
+  const isCurrent = () => generation === activeFeatureGeneration && seasonId === state.seasonId;
+  if (state.seasonUnavailable && tool === 'primordial') {
+    loadAllInputs(['season-select']);
+    setGlobalDataStatus('unavailable', t('season_load_failed'));
+    return;
+  }
   setFeatureLoading(tool);
   if (refresh) {
     clearControllerRemoteRowsCaches();
@@ -3701,27 +3788,34 @@ async function initializeActiveFeature(containers, saved = {}, { refresh = false
   try {
     loadAllInputs(['season-select']);
     if (tool === 'primordial') {
-      await loadDataForSeason(state.seasonId);
-      if (generation !== activeFeatureGeneration) return;
+      const costsOnly = retryMissing && state.missingFiles.every((key) => key.endsWith('UpgradeCosts'));
+      const applied = await loadDataForSeason(seasonId, isCurrent, retryMissing);
+      if (!isCurrent() || applied === false) return;
       preprocessCostData();
-      renderAll(containers);
-      bindTooltipLayers();
-      loadAllInputs(['season-select']);
-      await Promise.allSettled([
-        initEquipmentSeasonScore(saved),
-        renderPrimordialRecommendations(),
-        loadMaterialAvgDefaults(),
-      ]);
-      renderMaterialSource(containers);
-      loadAllInputs(['season-select']);
-      syncSavedCompactCurrentLevels();
-      restoreDungeonAutoTargetLevel();
-      updateDaysRemainingFromTarget();
-      updateAllMaterialSources();
-      updateRelicTotal();
+      if (!costsOnly) {
+        flushInputUpdates();
+        renderAll(containers);
+        bindTooltipLayers();
+        loadAllInputs(['season-select']);
+        await Promise.allSettled([
+          initEquipmentSeasonScore(saved, isCurrent),
+          renderPrimordialRecommendations(isCurrent),
+          loadMaterialAvgDefaults(),
+        ]);
+        if (!isCurrent()) return;
+        flushInputUpdates();
+        renderMaterialSource(containers);
+        loadAllInputs(['season-select']);
+        syncSavedCompactCurrentLevels();
+        restoreDungeonAutoTargetLevel();
+        updateDaysRemainingFromTarget();
+        updateAllMaterialSources();
+        updateRelicTotal();
+      }
       triggerRecalculate(containers);
     } else if (tool === 'equipment') {
-      await Promise.all([initEquipmentSeasonScore(saved), initFragmentCalculator(saved), initDungeonFragmentYield(saved)]);
+      await Promise.all([initEquipmentSeasonScore(saved, isCurrent), initFragmentCalculator(saved), initDungeonFragmentYield(saved)]);
+      if (!isCurrent()) return;
       updateFragmentFeeRates();
       updateFragmentCalculator();
     } else if (tool === 'gift') {
@@ -3729,19 +3823,24 @@ async function initializeActiveFeature(containers, saved = {}, { refresh = false
     } else if (tool === 'world-rally') {
       await initWorldRally();
     } else if (tool === 'contribution') {
-      const settled = await Promise.allSettled([initTargetTimeControls(containers)]);
+      const settled = await Promise.allSettled([initTargetTimeControls(containers, isCurrent)]);
+      if (!isCurrent()) return;
       const failed = settled.find((result) => result.status === 'rejected');
       if (failed) throw failed.reason;
       updateTargetTimeFormDefaults();
     }
-    if (generation !== activeFeatureGeneration) return;
+    if (!isCurrent()) return;
+    hasCompletedInitialLoad = true;
+    if (state.seasonUnavailable || (tool === 'primordial' && state.missingFiles.length)) {
+      setGlobalDataStatus('unavailable', t('data_status_unavailable'));
+      return;
+    }
     setGlobalDataStatus(
       state.cacheFallback ? 'stale' : 'ready',
       state.cacheFallback ? t('cache_fallback_notice') : t('data_status_ready')
     );
-    hasCompletedInitialLoad = true;
   } catch (error) {
-    if (generation !== activeFeatureGeneration) return;
+    if (!isCurrent()) return;
     console.error('[feature initialization]', tool, error);
     renderFeatureUnavailable(tool, error, () => initializeActiveFeature(containers, saved, { refresh: true }));
   }
@@ -3752,12 +3851,21 @@ async function handleSeasonChange(containers) {
   state.seasonId = seasonSelector?.value || state.seasonId || 's2';
   globalStore.update({ seasonId: state.seasonId });
   state.cacheFallback = false;
-  await initTargetTimeControls(containers);
+  containers.results?.replaceChildren();
+  setGlobalDataStatus('loading', t('data_status_loading'));
+  const generation = ++activeFeatureGeneration;
+  const seasonId = state.seasonId;
+  const isCurrent = () => generation === activeFeatureGeneration && state.seasonId === seasonId;
+  await initTargetTimeControls(containers, isCurrent).catch((error) => {
+    if (isCurrent()) console.warn('[season presets]', error);
+  });
+  if (!isCurrent()) return;
   await initializeActiveFeature(
     containers,
     JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'),
     { refresh: true }
   );
+  if (state.seasonId === seasonId) updateTargetTimeFormDefaults();
 }
 
 function openGoogleCalendarEvent({ title, details, eventTs }) {
@@ -3937,9 +4045,8 @@ async function initializeApplication() {
       bindGlobalHandlers(containers);
       bindDataCacheHandlers(containers);
       saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-      await loadSeasonOptions();
-      initSeasonSelector(containers, saved);
       bindTargetTimeFormToggle();
+      await restoreSeasonOptions(containers, saved);
 
       const clearLocalDataBtn = document.getElementById('clear-local-data-btn');
       clearLocalDataBtn?.addEventListener('click', () => {
@@ -3957,7 +4064,7 @@ async function initializeApplication() {
         language: document.documentElement.lang,
         theme: document.documentElement.dataset.theme || 'light',
       });
-      await initGlobalContext(containers, saved);
+      if (!state.seasonUnavailable) await initGlobalContext(containers, saved);
     },
     onError(error, stage) {
       console.error('[bootstrap]', stage, error);

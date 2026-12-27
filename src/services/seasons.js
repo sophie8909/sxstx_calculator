@@ -20,8 +20,8 @@ export function buildSeasonOptions(rows) {
   return [...seasons.values()].sort((left, right) => left.season - right.season);
 }
 
-export async function loadSeasonOptions() {
-  const options = buildSeasonOptions(await loadSheet('seasonScore'));
+export async function loadSeasonOptions({ refresh = false } = {}) {
+  const options = buildSeasonOptions(await loadSheet('seasonScore', { refresh }));
   seasonOptions.splice(0, seasonOptions.length, ...options);
   return seasonOptions;
 }

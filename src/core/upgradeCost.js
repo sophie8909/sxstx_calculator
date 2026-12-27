@@ -1,3 +1,4 @@
+import { assertTargetLevel } from './targetLevels.js';
 import { costKeyToMaterialId } from '../utils/format.js';
 
 export function normalizeKey(key) {
@@ -175,22 +176,6 @@ export function getCharacterCumulativeExpFromTable(table, level) {
   return lastKnownExp + lastLevelExp * (level - maxLevelInTable);
 }
 
-function compactRanges(levels) {
-  if (!levels.length) return [];
-  const sorted = [...new Set(levels)].sort((a, b) => a - b);
-  const ranges = [];
-  let from = sorted[0];
-  let to = from;
-  sorted.slice(1).forEach((level) => {
-    if (level === to + 1) { to = level; return; }
-    ranges.push({ from, to });
-    from = level;
-    to = level;
-  });
-  ranges.push({ from, to });
-  return ranges;
-}
-
 function getMissingMaterialRanges(costTable, currentLevel, targetLevel, expectedMaterials) {
   if (!expectedMaterials.length || targetLevel <= currentLevel) return {};
   const rows = Array.isArray(costTable) ? costTable : [];
@@ -200,6 +185,8 @@ function getMissingMaterialRanges(costTable, currentLevel, targetLevel, expected
     return Object.fromEntries(expectedMaterials.map((materialId) => [materialId, [{ from: currentLevel, to: targetLevel - 1 }]]));
   }
   const rowsByLevel = new Map(rows.map((row) => [Number(row.level), row]));
+  const levels = [...rowsByLevel.keys()].filter((level) => Number.isInteger(level)
+    && level >= currentLevel && level < targetLevel).sort((a, b) => a - b);
   const keysByMaterial = new Map();
   rows.forEach((row) => Object.keys(row.__costAvailability || {}).forEach((key) => {
     const materialId = costKeyToMaterialId(key);
@@ -207,16 +194,20 @@ function getMissingMaterialRanges(costTable, currentLevel, targetLevel, expected
   }));
   return Object.fromEntries(expectedMaterials.map((materialId) => {
     const key = keysByMaterial.get(materialId);
-    const missingLevels = [];
-    for (let level = currentLevel; level < targetLevel; level += 1) {
-      const row = rowsByLevel.get(level);
-      if (!row || !key || row.__costAvailability[key] !== true) missingLevels.push(level);
+    const ranges = [];
+    let from = currentLevel;
+    for (const level of levels) {
+      if (!key || rowsByLevel.get(level).__costAvailability?.[key] !== true) continue;
+      if (level > from) ranges.push({ from, to: level - 1 });
+      from = level + 1;
     }
-    return [materialId, compactRanges(missingLevels)];
+    if (from < targetLevel) ranges.push({ from, to: targetLevel - 1 });
+    return [materialId, ranges];
   }).filter(([, ranges]) => ranges.length));
 }
 
 export function getCostDelta(costTable, currentLevel, targetLevel, { expectedMaterials = [] } = {}) {
+  assertTargetLevel(targetLevel);
   const startLevel = Math.max(0, Math.floor(Number(currentLevel) || 0));
   const endLevel = Math.max(startLevel, Math.floor(Number(targetLevel) || 0));
   if (endLevel <= startLevel) return { materials: {}, estimatedRanges: [] };
@@ -251,6 +242,7 @@ export function getCostDelta(costTable, currentLevel, targetLevel, { expectedMat
   return { materials, estimatedRanges: Array.from(estimatedRangesMap.values()), ...(Object.keys(missingMaterials).length ? { missingMaterials } : {}) };
 }
 export function findMissingUpgradeLevel(sourceTable, currentLevel, targetLevel) {
+  assertTargetLevel(targetLevel);
   if (!sourceTable || sourceTable.length === 0) return null;
 
   const availableLevels = new Set(sourceTable

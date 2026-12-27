@@ -21,6 +21,8 @@ import {
   getSpeedupHoursForHours as getSpeedupHoursForHoursFromState,
 } from '../../core/calculator.js';
 import { t } from '../../i18n-inline.js';
+import { validateTargetInput, validateTargetInputs } from '../../ui/targetValidation.js';
+import { TARGET_LEVEL_LIMIT } from '../../core/targetLevels.js';
 import { normalizeTargetValues } from '../../core/targetLayouts.js';
 
 export const MAX_LEVEL = 200;
@@ -156,6 +158,8 @@ const remoteDataRowsCache = new Map();
 
 export const state = {
   seasonId: 's2',
+  loadedSeason: null,
+  seasonUnavailable: false,
   serverName: '\u53f0\u6e2f\u6fb3',
   gameData: {},
   seasonScore: {},
@@ -186,8 +190,8 @@ export const state = {
 
 const normalizeKey = (k) => k ? k.replace(/^\uFEFF/, '').trim() : k;
 
-export async function fetchAndParseCsv(url) {
-  const text = await fetchTextWithCache(`csv:${url}`, url);
+export async function fetchAndParseCsv(url, isCurrent) {
+  const text = await fetchTextWithCache(`csv:${url}`, url, { metadata: { isCurrent } });
   const csvRows = parseCsvRows(text);
   // Find the real header row; published sheets can contain preamble rows.
   const knownHeaders = new Set([
@@ -237,6 +241,9 @@ function makeCsvUrl(gid) {
 
 export function applyGameSettings(rows) {
   const settings = Object.fromEntries((rows || []).map((row) => [String(row.key || '').trim(), Number(row.value)]));
+  const required = ['speedup_hours_per_use', 'next_season_exp_hoard_hours', 'relic_count',
+    'stamina_big_mine_rate', 'bond_freeze_dried_daily'];
+  if (required.some((key) => !Number.isFinite(settings[key]))) throw new Error('Google game settings are incomplete.');
   SPEEDUP_HOURS_PER_USE = settings.speedup_hours_per_use;
   NEXT_SEASON_EXP_HOARD_HOURS = settings.next_season_exp_hoard_hours;
   NEXT_SEASON_EXP_HOARD_REMINDER_HOURS = NEXT_SEASON_EXP_HOARD_HOURS - SPEEDUP_HOURS_PER_USE;
@@ -244,55 +251,42 @@ export function applyGameSettings(rows) {
   STAMINA_BIG_MINE_RATE = settings.stamina_big_mine_rate;
   STAMINA_BIG_MINE_EXPECTED_MULTIPLIER = 1 + STAMINA_BIG_MINE_RATE;
   MATERIAL_DAILY_DEFAULTS.bond.freeze_dried = settings.bond_freeze_dried_daily;
-  const required = [SPEEDUP_HOURS_PER_USE, NEXT_SEASON_EXP_HOARD_HOURS, RELIC_COUNT, STAMINA_BIG_MINE_RATE, MATERIAL_DAILY_DEFAULTS.bond.freeze_dried];
-  if (required.some((value) => !Number.isFinite(value))) throw new Error('Google game settings are incomplete.');
 }
 
-export async function loadDataForSeason(seasonId) {
-  const targetSeason = seasonId;         // 's1' / 's2' / 's3'
-  let loaded;
-  state.missingFiles = [];
-  applyGameSettings(await loadGameSettings());
-
+let seasonRequest = 0;
+export async function loadDataForSeason(seasonId, isCurrent = () => true, retryMissing = false) {
+  const request = ++seasonRequest;
+  const active = () => request === seasonRequest && state.seasonId === seasonId && isCurrent();
+  const missingFiles = [];
+  const next = { resource: {}, seasonScore: {}, missingFiles };
+  const cache = new Map();
   try {
-    loaded = await loadUpgradeCostTablesForSeason(targetSeason);
-  } catch (err) {
-    console.warn('[data load] Google upgrade-cost data is unavailable', err);
-    loaded = {};
-    state.missingFiles.push('upgrade-costs');
-  }
-
-  for (const [key, gid] of Object.entries(REMOTE_DATA_FILES_CONFIG)) {
-    const url = makeCsvUrl(gid);
-    console.log(`[data load] loading ${key} from ${url} for season ${targetSeason}`);
-    try {
-      let rows = remoteDataRowsCache.get(key);
-      if (!rows) {
-        rows = await fetchAndParseCsv(url);
-        remoteDataRowsCache.set(key, rows);
+    const settings = await loadGameSettings({ isCurrent: active });
+    if (!active()) return false;
+    const previous = retryMissing && state.loadedSeason === seasonId ? state.gameData : {};
+    next.gameData = await loadUpgradeCostTablesForSeason(seasonId, { previous, missingFiles, isCurrent: active });
+    if (!active()) return false;
+    await Promise.all(Object.entries(REMOTE_DATA_FILES_CONFIG).map(async ([key, gid]) => {
+      try {
+        const rows = remoteDataRowsCache.get(key) || await fetchAndParseCsv(makeCsvUrl(gid), active);
+        const filtered = rows.filter((row) => !row.season || String(row.season).toLowerCase() === seasonId);
+        next[key] = key === 'resource'
+          ? buildResourceDataForSeason(filtered, seasonId)
+          : buildSeasonScoreData(filtered);
+        cache.set(key, rows);
+      } catch {
+        missingFiles.push(key);
       }
-
-      const filtered = rows.filter((row) => {
-        const s = String(row.season || '').toLowerCase();
-        if (!s) return true;
-        return s === targetSeason.toLowerCase();
-      });
-
-      if (key === 'resource') {
-        state.resource = buildResourceDataForSeason(filtered, seasonId);
-      } else if (key === 'seasonScore') {
-        state.seasonScore = buildSeasonScoreData(filtered);
-      } else {
-        loaded[key] = filtered;
-      }
-
-    } catch (err) {
-      console.warn(`[data load] Google data is unavailable for ${key} (${url})`, err);
-      state.missingFiles.push(key);
-    }
+    }));
+    if (!active()) return false;
+    applyGameSettings(settings);
+    cache.forEach((rows, key) => remoteDataRowsCache.set(key, rows));
+    Object.assign(state, next, { loadedSeason: seasonId });
+    return true;
+  } catch (error) {
+    if (active()) throw error;
+    return false;
   }
-
-  state.gameData = loaded;
 }
 
 function buildSeasonScoreData(rows) {
@@ -480,6 +474,18 @@ export function computeAll(containers) {
   const readInteger = (id) => parseInt(document.getElementById(id)?.value, 10) || 0;
   const readFloat = (id) => parseFloat(document.getElementById(id)?.value) || 0;
 
+  const experienceTarget = document.getElementById('character-exp-target');
+  if (experienceTarget) validateTargetInput(experienceTarget);
+  if (!validateTargetInputs()) {
+    document.querySelectorAll('[data-target-score-for], #target-char-reachable-level').forEach((node) => {
+      node.textContent = '--';
+    });
+    for (const id of ['target-primordial_star', 'primordial-star-current-season', 'primordial-star-total']) {
+      const field = document.getElementById(id);
+      if (field) field.value = '';
+    }
+    return { error: t('invalid_target_level', { max: TARGET_LEVEL_LIMIT }) };
+  }
   const targetValues = {};
   document.querySelectorAll('[id^="target-"]').forEach((input) => {
     targetValues[input.id] = input.value;
@@ -543,6 +549,7 @@ export function computeAll(containers) {
     },
     {
       categories,
+      missingFiles: state.missingFiles,
       cumulativeCostData: state.cumulativeCostData,
       materials,
       messages: {
@@ -558,7 +565,7 @@ export function computeAll(containers) {
 
   const reachableEl = document.getElementById('target-char-reachable-level');
   if (reachableEl) {
-    const value = result.derived?.reachableLevel > 0 ? result.derived.reachableLevel : '--';
+    const value = state.cumulativeCostData.character?.length && result.derived?.reachableLevel > 0 ? result.derived.reachableLevel : '--';
     reachableEl.textContent = t('reachable_label', { value });
   }
 
@@ -631,6 +638,9 @@ export function saveAllInputs() {
     .forEach(input => {
       if (!input.id || input.id === 'language-select') return;
       if (input.tagName === 'SELECT' && input.options.length === 0) return;
+      // An unvisited hidden layout has no snapshot. A saved blank is intentional.
+      if (input.dataset?.targetLevel && input.value === '' && input.closest('.hidden')
+        && !Object.hasOwn(data, input.id)) return;
       data[input.id] = input.type === 'checkbox' ? input.checked : input.value;
     });
   localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
