@@ -1,8 +1,7 @@
 // model.js
 
-import { getGoogleSheetCsvUrl, loadGameSettings, loadUpgradeCostTablesForSeason, clearDataServiceMemoryCache, parseCsvRows } from '../../services/dataService.js';
-import { fetchTextWithCache } from '../../services/dataCache.js';
-import { getLocalRecordStorageKey } from '../../services/localRecords.js';
+import { loadSheet, loadGameSettings, loadUpgradeCostTablesForSeason, clearDataServiceMemoryCache } from '../../services/dataService.js';
+import { readCalculatorData, writeCalculatorData } from '../../services/storageService.js';
 import {
   buildCumulativeCostData,
   getCharacterCumulativeExpFromTable,
@@ -26,7 +25,7 @@ import { TARGET_LEVEL_LIMIT } from '../../core/targetLevels.js';
 import { normalizeTargetValues } from '../../core/targetLayouts.js';
 
 export const MAX_LEVEL = 200;
-export const STORAGE_KEY = getLocalRecordStorageKey('sxstxCalculatorData');
+export { STORAGE_KEY } from '../../services/storageService.js';
 
 export const categories = [
   { id: 'character', name: 'Character' },
@@ -140,22 +139,6 @@ const MATERIAL_DAILY_DEFAULTS = {
 };
 
 
-/** Google Sheet gid values for runtime data. */
-export const DATA_FILES_CONFIG = {
-  characterUpgradeCosts: 314585849,
-  equipmentUpgradeCosts: 1205841685,
-  skillUpgradeCosts:     682954597,
-  relicUpgradeCosts:     1548103854,
-  petUpgradeCosts:       1910677696,
-  resource:              751788076,
-  seasonScore:          1012321192,
-};
-const REMOTE_DATA_FILES_CONFIG = {
-  resource: DATA_FILES_CONFIG.resource,
-  seasonScore: DATA_FILES_CONFIG.seasonScore,
-};
-const remoteDataRowsCache = new Map();
-
 export const state = {
   seasonId: 's2',
   loadedSeason: null,
@@ -188,55 +171,12 @@ export const state = {
 };
 
 
-const normalizeKey = (k) => k ? k.replace(/^\uFEFF/, '').trim() : k;
-
-export async function fetchAndParseCsv(url, isCurrent) {
-  const text = await fetchTextWithCache(`csv:${url}`, url, { metadata: { isCurrent } });
-  const csvRows = parseCsvRows(text);
-  // Find the real header row; published sheets can contain preamble rows.
-  const knownHeaders = new Set([
-    'level',
-    'cost_exp',
-    'season',
-    'type',
-    'resource',
-    'avg_defaults',
-    'cost_stone_ore',
-    'cost_rola',
-    'cost_refining_stone',
-    'cost_essence',
-    'cost_freeze_dried',
-    'cost_sand',
-  ]);
-  const headerIndex = csvRows.findIndex((row) =>
-    row.some((cell) => knownHeaders.has(normalizeKey(cell).toLowerCase()))
-  );
-  const headerLineIndex = headerIndex === -1 ? 0 : headerIndex;
-  const rawHeaders = csvRows[headerLineIndex].map(h => normalizeKey(h));
-  const headers = rawHeaders.map(h => h.toLowerCase());
-  const rows = csvRows.slice(headerLineIndex + 1).map(values => {
-    const obj = {};
-    headers.forEach((h, i) => {
-      const raw = (values[i] ?? '').trim();
-      const num = Number(raw.replace(/,/g, ''));
-      obj[h] = Number.isFinite(num) ? num : (raw === '' ? 0 : raw);
-    });
-    return obj;
-  });
-  return rows;
-}
-
 export function preprocessCostData() {
   state.cumulativeCostData = buildCumulativeCostData(state.gameData);
 }
 
 export function clearRemoteDataMemoryCaches() {
-  remoteDataRowsCache.clear();
   clearDataServiceMemoryCache();
-}
-
-function makeCsvUrl(gid) {
-  return getGoogleSheetCsvUrl(gid);
 }
 
 export function applyGameSettings(rows) {
@@ -259,28 +199,29 @@ export async function loadDataForSeason(seasonId, isCurrent = () => true, retryM
   const active = () => request === seasonRequest && state.seasonId === seasonId && isCurrent();
   const missingFiles = [];
   const next = { resource: {}, seasonScore: {}, missingFiles };
-  const cache = new Map();
+  const previous = retryMissing && state.loadedSeason === seasonId ? state.gameData : {};
+  const loadSupplement = async (key, sheetKey, build) => {
+    try {
+      const rows = await loadSheet(sheetKey, { isCurrent: active });
+      // Legacy formulas expect numeric blanks as zero. Keep the shared sheet intact.
+      const selected = rows.filter((row) => !row.season || row.season === seasonId)
+        .map((row) => Object.fromEntries(Object.entries(row).map(([field, value]) =>
+          [field, field !== 'season' && value === '' ? 0 : value])));
+      next[key] = build(selected, seasonId);
+    } catch {
+      missingFiles.push(key);
+    }
+  };
   try {
-    const settings = await loadGameSettings({ isCurrent: active });
+    const [settings, gameData] = await Promise.all([
+      loadGameSettings({ isCurrent: active }),
+      loadUpgradeCostTablesForSeason(seasonId, { previous, missingFiles, isCurrent: active }),
+      loadSupplement('resource', 'resources', buildResourceDataForSeason),
+      loadSupplement('seasonScore', 'seasonScore', buildSeasonScoreData),
+    ]);
     if (!active()) return false;
-    const previous = retryMissing && state.loadedSeason === seasonId ? state.gameData : {};
-    next.gameData = await loadUpgradeCostTablesForSeason(seasonId, { previous, missingFiles, isCurrent: active });
-    if (!active()) return false;
-    await Promise.all(Object.entries(REMOTE_DATA_FILES_CONFIG).map(async ([key, gid]) => {
-      try {
-        const rows = remoteDataRowsCache.get(key) || await fetchAndParseCsv(makeCsvUrl(gid), active);
-        const filtered = rows.filter((row) => !row.season || String(row.season).toLowerCase() === seasonId);
-        next[key] = key === 'resource'
-          ? buildResourceDataForSeason(filtered, seasonId)
-          : buildSeasonScoreData(filtered);
-        cache.set(key, rows);
-      } catch {
-        missingFiles.push(key);
-      }
-    }));
-    if (!active()) return false;
+    next.gameData = gameData;
     applyGameSettings(settings);
-    cache.forEach((rows, key) => remoteDataRowsCache.set(key, rows));
     Object.assign(state, next, { loadedSeason: seasonId });
     return true;
   } catch (error) {
@@ -630,28 +571,40 @@ export function computeEtaToTargetLevel(currentLevel, ownedExp, bedExpHourly, ta
   });
 }
 
-export function saveAllInputs() {
-  // Lazy-loaded tools may not have mounted their saved fields yet.
-  const data = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-  delete data['language-select'];
-  document.querySelectorAll('input[type=number], input[type=text], input[type=datetime-local], input[type=checkbox], select')
-    .forEach(input => {
-      if (!input.id || input.id === 'language-select') return;
-      if (input.tagName === 'SELECT' && input.options.length === 0) return;
-      // An unvisited hidden layout has no snapshot. A saved blank is intentional.
-      if (input.dataset?.targetLevel && input.value === '' && input.closest('.hidden')
-        && !Object.hasOwn(data, input.id)) return;
-      data[input.id] = input.type === 'checkbox' ? input.checked : input.value;
-    });
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+function calculatorFields(tool) {
+  const panelId = {
+    primordial: 'calculator-page-content',
+    equipment: 'fragment-calculator-panel',
+    gift: 'gift-calculator-panel',
+  }[tool];
+  const panel = panelId && document.getElementById(panelId);
+  const fields = panel ? [...panel.querySelectorAll(
+    'input[type=number], input[type=text], input[type=datetime-local], input[type=checkbox], select'
+  )] : [];
+  if (tool === 'equipment' || tool === 'job') {
+    const job = document.getElementById('job-select');
+    if (job) fields.push(job);
+  }
+  // The time controls and shared player, server and season have dedicated writers.
+  return fields.filter(({ id }) => id && !id.startsWith('target-time-'));
 }
 
-export function loadAllInputs(excludeKeys = []) {
-  const raw = localStorage.getItem(STORAGE_KEY);
-  if (!raw) return;
-  const data = JSON.parse(raw);
+export function saveAllInputs(tool = 'primordial') {
+  const data = readCalculatorData();
+  for (const input of calculatorFields(tool)) {
+    if (input.tagName === 'SELECT' && (!input.options.length || input.disabled)) continue;
+    // An unvisited hidden layout has no snapshot. A saved blank is intentional.
+    if (input.dataset?.targetLevel && input.value === '' && input.closest('.hidden')
+      && !Object.hasOwn(data, input.id)) continue;
+    data[input.id] = input.type === 'checkbox' ? input.checked : input.value;
+  }
+  return writeCalculatorData(data);
+}
+
+export function loadAllInputs(excludeKeys = [], tool = 'primordial') {
+  const data = readCalculatorData();
   let migrated = false;
-  if (data['relic-ui-mode'] === 'legacy') {
+  if (tool === 'primordial' && data['relic-ui-mode'] === 'legacy') {
     const relicCounts = Object.entries(data)
       .map(([id, value]) => {
         const match = id.match(/^relic-level-(\d+)$/);
@@ -675,15 +628,13 @@ export function loadAllInputs(excludeKeys = []) {
     data['relic-ui-mode'] = 'compact';
     migrated = true;
   }
-  Object.keys(data).forEach(id => {
-    // Language is owned by sxstx_ui_language, never by calculator form snapshots.
-    if (id === 'language-select' || excludeKeys.includes(id)) return;
-    const n = document.getElementById(id);
-    if (!n) return;
-    if (n.type === 'checkbox') n.checked = !!data[id];
-    else n.value = data[id];
-  });
-  if (data['relic-migration-needs-reentry'] === 'true') {
+  for (const input of calculatorFields(tool)) {
+    const { id } = input;
+    if (!Object.hasOwn(data, id) || excludeKeys.includes(id)) continue;
+    if (input.type === 'checkbox') input.checked = !!data[id];
+    else input.value = data[id];
+  }
+  if (tool === 'primordial' && data['relic-migration-needs-reentry'] === 'true') {
     const card = document.getElementById('relic-card');
     if (card && !card.querySelector('[data-relic-migration-notice]')) {
       const notice = document.createElement('p');
@@ -694,7 +645,5 @@ export function loadAllInputs(excludeKeys = []) {
       card.appendChild(notice);
     }
   }
-  if (migrated || data['relic-migration-needs-reentry'] === 'true') {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-  }
+  if (migrated) writeCalculatorData(data);
 }

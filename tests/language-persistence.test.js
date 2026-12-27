@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const source = await readFile(new URL('../src/features/progression/legacyAdapter.js', import.meta.url), 'utf8');
-const persistence = source.slice(source.indexOf('export function saveAllInputs()')).replaceAll('export function', 'function');
+import { bindSnapshots } from './snapshot-fixture.js';
 
 test('calculator snapshots cannot overwrite or persist the selected interface language', () => {
   let storage = JSON.stringify({'language-select':'zh-Hant','role-current':'12'});
@@ -15,9 +13,10 @@ test('calculator snapshots cannot overwrite or persist the selected interface la
   const context = vm.createContext({
     STORAGE_KEY:'calculator',
     localStorage:{getItem:()=>storage,setItem:(_,value)=>{storage=value;}},
-    document:{getElementById:id=>fields[id],querySelectorAll:()=>Object.values(fields)},
+    document: { getElementById: id => id === 'calculator-page-content'
+      ? { querySelectorAll: () => [fields['role-current']] } : fields[id] },
   });
-  vm.runInContext(persistence,context);
+  bindSnapshots(context);
   for (const language of ['en','zh-Hans','zh-Hant']) {
     fields['language-select'].value=language;
     context.loadAllInputs();

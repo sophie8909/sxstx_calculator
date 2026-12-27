@@ -1,5 +1,5 @@
 import { loadSheet, SheetDataError } from './dataService.js';
-import { getSheetDefinition } from './sheetRegistry.js';
+import { getSheetDefinition, isSeasonId } from './sheetRegistry.js';
 
 export const seasonOptions = [];
 
@@ -7,7 +7,7 @@ export function buildSeasonOptions(rows) {
   const seasons = new Map();
   for (const row of rows) {
     const id = String(row.season ?? '').trim().toLowerCase();
-    if (!/^s[1-9]\d*$/.test(id)) continue;
+    if (!isSeasonId(id)) continue;
     const season = Number(id.slice(1));
     const name = String(row['國度名稱'] ?? '').trim();
     if (!seasons.has(id)) {

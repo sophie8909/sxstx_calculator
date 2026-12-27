@@ -105,7 +105,10 @@ function preparePrimordialTabs(panel, copy) {
     labels: [
       { id: 'target', label: copy.primordialTabs[0] }, { id: 'experience', label: copy.primordialTabs[1] }, { id: 'resources', label: copy.primordialTabs[2] },
     ],
-    onChange: (tab) => localStorage.setItem('sxstx:primordial-tab', tab),
+    onChange: (tab) => {
+      try { localStorage.setItem('sxstx:primordial-tab', tab); }
+      catch { /* Keep the tab for this page. */ }
+    },
   });
   const byId = (id) => document.getElementById(id);
   panel.prepend(byId('target-time-card'), tabs.tabList, ...tabs.panels);
@@ -150,7 +153,9 @@ function preparePrimordialTabs(panel, copy) {
     tabs.activate('resources');
     panel.prepend(confirmationNotice(copy.allApplied));
   });
-  const saved = localStorage.getItem('sxstx:primordial-tab');
+  let saved;
+  try { saved = localStorage.getItem('sxstx:primordial-tab'); }
+  catch { /* Use the default tab. */ }
   if (['target', 'experience', 'resources'].includes(saved)) tabs.activate(saved);
   window.addEventListener('sxstx:open-primordial-tab', (event) => tabs.activate(event.detail?.tab || 'target'));
 }

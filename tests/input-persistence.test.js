@@ -3,11 +3,10 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const adapter = await readFile(new URL('../src/features/progression/legacyAdapter.js', import.meta.url), 'utf8');
-const persistence = adapter.slice(adapter.indexOf('export function saveAllInputs()')).replaceAll('export function', 'function');
+import { bindSnapshots } from './snapshot-fixture.js';
 const controller = await readFile(new URL('../src/ui/controller.js', import.meta.url), 'utf8');
 const initializer = controller.slice(controller.indexOf('let activeFeatureGeneration ='), controller.indexOf('async function handleSeasonChange'));
-const recalculate = controller.slice(controller.indexOf('function triggerRecalculate('), controller.indexOf('function clearControllerRemoteRowsCaches'));
+const recalculate = controller.slice(controller.indexOf('function triggerRecalculate('), controller.indexOf('function setGlobalDataStatus'));
 
 function fixture(saved, tool = 'primordial') {
   let storage = JSON.stringify(saved);
@@ -20,7 +19,16 @@ function fixture(saved, tool = 'primordial') {
   const context = vm.createContext({
     STORAGE_KEY: 'calculator', CustomEvent, window: new EventTarget(),
     localStorage: { getItem: () => storage, setItem: (_, value) => { storage = value; } },
-    document: { getElementById: (id) => fields.get(id), querySelectorAll: () => [...fields.values()] },
+    document: {
+      getElementById(id) {
+        const owns = {
+          'calculator-page-content': (key) => !/^(gift-|fragment-|equipment-season-)/.test(key),
+          'fragment-calculator-panel': (key) => /^(fragment-|equipment-season-)/.test(key),
+          'gift-calculator-panel': (key) => key.startsWith('gift-'),
+        }[id];
+        return owns ? { querySelectorAll: () => [...fields.values()].filter((input) => owns(input.id)) } : fields.get(id);
+      },
+    },
     globalStore: { getState: () => ({ activeTool: tool }) },
     state: { seasonId: 's2', loadedSeason: 's2', missingFiles: [] },
     flushInputUpdates() {}, isAppLoading: false,
@@ -38,7 +46,8 @@ function fixture(saved, tool = 'primordial') {
     refreshBedProgressSummary() {}, computeAll: () => ({}), renderResults() {},
     renderFeatureUnavailable: (_tool, error) => { throw error; }, console,
   });
-  vm.runInContext(persistence + '\n' + recalculate + '\n' + initializer, context);
+  bindSnapshots(context);
+  vm.runInContext(recalculate + '\n' + initializer, context);
   return { context, fields, field, saved: () => JSON.parse(storage) };
 }
 
@@ -71,12 +80,12 @@ test('saving preserves unmounted fields and uninitialized selects without retain
   const f = fixture({ 'gift-owned-0': '27', 'equipment-season-weapon': 'sword', 'language-select': 'en' });
   f.fields.set('equipment-season-weapon', { id: 'equipment-season-weapon', tagName: 'SELECT', options: [], value: '' });
   const quantity = f.field('fragment-quantity', '8');
-  f.context.saveAllInputs();
+  f.context.saveAllInputs('equipment');
   assert.equal(f.saved()['gift-owned-0'], '27');
   assert.equal(f.saved()['equipment-season-weapon'], 'sword');
   assert.equal(Object.hasOwn(f.saved(), 'language-select'), false);
   quantity.value = '';
-  f.context.saveAllInputs();
+  f.context.saveAllInputs('equipment');
   assert.equal(f.saved()['fragment-quantity'], '', 'explicitly clearing a mounted field must still persist');
 });
 
@@ -111,6 +120,30 @@ test('direct equipment route restores quantity and fee settings for calculation'
   };
   await f.context.initializeActiveFeature({}, saved);
   assert.equal(weapon.value, 'sword');
+});
+
+test('dynamic fragment fees restore after options mount and late seasons do not repaint them', async () => {
+  const fields = {
+    'fragment-kind': { options: [], value: '' },
+    'fragment-fee-rate': { value: '' },
+    'fragment-discount-fee': { checked: true },
+  };
+  const context = vm.createContext({
+    document: { getElementById: (id) => fields[id], querySelectorAll: () => [] },
+    fetchFragmentRows: async () => [], filterRowsForCurrentAndPreviousFinal: (rows) => rows,
+    updateFragmentCalculator() {}, t: (key) => key,
+  });
+  const part = (from, to) => controller.slice(controller.indexOf(from), controller.indexOf(to));
+  vm.runInContext(part('const FRAGMENT_FEE_RATES', 'const FRAGMENT_GROUP_SIZE')
+    + part('function updateFragmentFeeRates', 'function updateFragmentCalculator')
+    + part('async function initFragmentCalculator', 'async function initDungeonFragmentYield'), context);
+  await context.initFragmentCalculator({ 'fragment-fee-rate': '40' });
+  assert.equal(fields['fragment-fee-rate'].value, '40');
+  await context.initFragmentCalculator({ 'fragment-fee-rate': '12' }, () => false);
+  assert.equal(fields['fragment-fee-rate'].value, '40');
+  fields['fragment-discount-fee'].checked = false;
+  context.updateFragmentFeeRates();
+  assert.equal(fields['fragment-fee-rate'].value, '10');
 });
 
 test('late S2 initialization cannot repaint S3 results or status, even on rejection', async () => {

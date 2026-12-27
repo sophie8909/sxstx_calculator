@@ -12,7 +12,6 @@ import {
   validateSheetHeaders,
 } from '../src/services/dataService.js';
 import { SHEETS } from '../src/services/sheetRegistry.js';
-import { fetchAndParseCsv } from '../src/features/progression/legacyAdapter.js';
 import { buildCumulativeCostData } from '../src/core/upgradeCost.js';
 
 test('CSV parsing supports BOM, quoted commas, escaped quotes, CRLF, LF, blanks, and empty cells', () => {
@@ -56,7 +55,7 @@ test('production data service has no bundled or mock fallback paths', async () =
   }
 });
 
-test('legacy CSV loading skips preamble and preserves quoted fields and numeric blanks', async () => {
+test('registered CSV loading skips preamble and preserves quoted fields and numeric blanks', async () => {
   const originalFetch = globalThis.fetch;
   const originalStorage = globalThis.localStorage;
   globalThis.localStorage = undefined;
@@ -65,11 +64,13 @@ test('legacy CSV loading skips preamble and preserves quoted fields and numeric 
     { headers: { 'content-type': 'text/csv' } }
   );
   try {
-    assert.deepEqual(await fetchAndParseCsv('https://example.test/legacy.csv'), [
-      { level: 1, season: 's2', note: 'comma, value', cost_exp: 0 },
+    clearDataServiceMemoryCache();
+    assert.deepEqual(await loadSheet('characterUpgradeCosts'), [
+      { level: 1, season: 's2', note: 'comma, value', cost_exp: '' },
       { level: 2, season: 's2', note: 'line one\nline "two"', cost_exp: 1234 },
     ]);
   } finally {
+    clearDataServiceMemoryCache();
     globalThis.fetch = originalFetch;
     globalThis.localStorage = originalStorage;
   }

@@ -9,7 +9,9 @@ let currentLanguage = 'zh-Hant';
 const FALLBACK_LANGUAGE = 'zh-Hant';
 
 function detectDefaultLanguage() {
-  const saved = localStorage.getItem(LANGUAGE_STORAGE_KEY);
+  let saved;
+  try { saved = localStorage.getItem(LANGUAGE_STORAGE_KEY); }
+  catch { /* Browser storage may be disabled. */ }
   if (saved) return saved;
 
   const locale = (navigator.language || '').toLowerCase();
@@ -41,7 +43,8 @@ export function setLanguage(language) {
   );
   if (!hasLanguage) return;
   currentLanguage = language;
-  localStorage.setItem(LANGUAGE_STORAGE_KEY, language);
+  try { localStorage.setItem(LANGUAGE_STORAGE_KEY, language); }
+  catch { /* Keep the language for this page. */ }
   document.documentElement.lang = language;
   applyStaticTranslations();
   window.dispatchEvent(new CustomEvent('languagechange', { detail: { language } }));

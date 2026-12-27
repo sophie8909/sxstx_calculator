@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const source = await readFile(new URL('../src/features/progression/legacyAdapter.js', import.meta.url), 'utf8');
-const persistence = source.slice(source.indexOf('export function saveAllInputs()')).replaceAll('export function', 'function');
+import { bindSnapshots } from './snapshot-fixture.js';
 function fixture(saved) {
   let storage = JSON.stringify(saved);
   const fields = Object.fromEntries(['relic-completed-level', 'relic-next-progress'].map(id => [id, {id, type:'number', value:''}]));
@@ -14,12 +12,15 @@ function fixture(saved) {
     STORAGE_KEY: 'test', t: key => key,
     localStorage: { getItem: () => storage, setItem: (_, value) => { storage = value; } },
     document: {
-      getElementById: id => id === 'relic-card' ? card : fields[id],
+      getElementById(id) {
+        if (id === 'calculator-page-content') return this;
+        return id === 'relic-card' ? card : fields[id];
+      },
       querySelectorAll: () => Object.values(fields),
       createElement: () => ({dataset:{}}),
     },
   });
-  vm.runInContext(persistence, context);
+  bindSnapshots(context);
   return { context, fields, notices, saved: () => JSON.parse(storage) };
 }
 

@@ -5,7 +5,7 @@ import './title-icons.js';
 import { initLanguage, applyStaticTranslations, t } from './i18n-inline.js';
 import { CACHE_UPDATED_EVENT, fetchTextWithCache } from './services/dataCache.js';
 import { getSheetDefinition } from './services/sheetRegistry.js';
-import { loadServers, parseCsvRows } from './services/dataService.js';
+import { loadServers, loadSheetRows, parseCsvRows, getGoogleSheetCsvUrl } from './services/dataService.js';
 import { readToolFromLocation } from './app/router.js';
 import { setReadOnlyField } from './shared/components.js';
 
@@ -16,25 +16,11 @@ const SEASON_START_DESCRIPTION =
 const SEASON_END_DESCRIPTION =
   '此日期將作為計算機自動推算賽季結束時間點的基準';
 
-const TIME_PRESETS_SHEET = {
-  id: '1boxKipNVI-tCaJEaX-AoOTijEgKcxKfilhbtxkLbX-E',
-  gid: '859085671',
-};
-
-const DUNGEON_POWER_SHEET = {
-  id: '1boxKipNVI-tCaJEaX-AoOTijEgKcxKfilhbtxkLbX-E',
-  gid: '2044399102',
-};
 const DUNGEON_CATEGORY = '【副本開啟】';
 const RELIC_CATEGORY = '【遺物】';
 const EVENT_CATEGORY = '【活動】';
-const RELIC_SERIES_SHEET = { id: '1boxKipNVI-tCaJEaX-AoOTijEgKcxKfilhbtxkLbX-E', gid: '2041024019' };
-const SERVER_DATA_GIDS = new Set(['1981289603', '859085671']);
 
 const FALLBACK_SERVERS = ['台港澳'];
-let serverRowsCache = null;
-let dungeonNameRowsCache = null;
-let relicSeriesNamesCache = null;
 
 function getInitialContext() {
   const params = new URLSearchParams(window.location.search);
@@ -100,14 +86,12 @@ function mergeServerOptions(serverNames) {
 }
 
 async function fetchServerOptionsFromSheet() {
-  if (serverRowsCache) return serverRowsCache;
   try {
     const rows = await loadServers();
-    serverRowsCache = rows
+    return rows
       .map((row) => ({ name: normalizeServerName(row.server_name), number: String(row.server_id || '').trim() }))
       .filter((row) => row.name && row.number)
       .sort((a, b) => Number(a.number) - Number(b.number));
-    return serverRowsCache;
   } catch (error) {
     console.warn('[form relay] failed to fetch servers, using fallback', error);
     return FALLBACK_SERVERS.map((name) => ({ name, number: '' }));
@@ -115,14 +99,11 @@ async function fetchServerOptionsFromSheet() {
 }
 
 async function fetchDungeonNameRows() {
-  if (dungeonNameRowsCache) return dungeonNameRowsCache;
-
-  const url = `https://docs.google.com/spreadsheets/d/${DUNGEON_POWER_SHEET.id}/export?format=csv&gid=${DUNGEON_POWER_SHEET.gid}`;
   try {
-    const rows = parseCsvRows(await fetchTextWithCache('google-sheet:dungeon-power', url));
+    const rows = await loadSheetRows('dungeons');
     const headers = (rows.shift() || []).map(normalizeHeader);
 
-    dungeonNameRowsCache = rows
+    return rows
       .map((row) => ({
         season: normalizeSeasonId(getCsvValue(row, headers, ['賽季', 'season'])),
         name: getCsvValue(row, headers, ['副本', 'dungeon']),
@@ -130,30 +111,27 @@ async function fetchDungeonNameRows() {
       .filter((row) => row.name);
   } catch (error) {
     console.warn('[form relay] failed to fetch dungeon names', error);
-    dungeonNameRowsCache = [];
+    return [];
   }
-
-  return dungeonNameRowsCache;
 }
 
 async function fetchRelicSeriesNames() {
-  if (relicSeriesNamesCache) return relicSeriesNamesCache;
-  const url = 'https://docs.google.com/spreadsheets/d/' + RELIC_SERIES_SHEET.id + '/export?format=csv&gid=' + RELIC_SERIES_SHEET.gid;
+  // The published first row packs multiple series into each cell, unlike a table header.
+  const url = getGoogleSheetCsvUrl(getSheetDefinition('relics').gid);
   try {
     const rows = parseCsvRows(await fetchTextWithCache('google-sheet:relic-series-v2', url));
     const [seasonCell, kingdomCell, relicCell] = rows[0] || [];
     const seasons = String(seasonCell || '').trim().split(/\s+/).slice(1);
     const kingdoms = String(kingdomCell || '').trim().split(/\s+/).slice(1);
     const relics = String(relicCell || '').trim().split(/\s+/).slice(1);
-    relicSeriesNamesCache = kingdoms.map((kingdom, index) => ({
+    return kingdoms.map((kingdom, index) => ({
       season: seasons[index] || '',
       name: relics[index] ? '【' + kingdom + '】' + relics[index] : '',
     })).filter((row) => row.name);
   } catch (error) {
     console.warn('[form relay] failed to fetch relic series', error);
-    relicSeriesNamesCache = [];
+    return [];
   }
-  return relicSeriesNamesCache;
 }
 
 async function fillRelicSeriesOptions() {
@@ -549,7 +527,7 @@ function submitRelayForm() {
 async function init() {
   await initLanguage();
   applyRelayTranslations();
-  await loadSeasonOptions();
+  const [, servers] = await Promise.all([loadSeasonOptions(), fetchServerOptionsFromSheet()]);
   fillSeasonSelect(document.getElementById('relay-season'), { uppercase: true });
 
   const dateInput = document.getElementById('relay-date');
@@ -559,11 +537,9 @@ async function init() {
     dateInput.value = getTodayDateString();
   }
 
-  const servers = await fetchServerOptionsFromSheet();
   fillServerOptions(servers);
   applyInitialContext();
-  await fillDungeonOptions();
-  await fillRelicSeriesOptions();
+  await Promise.all([fillDungeonOptions(), fillRelicSeriesOptions()]);
   applyCategoryDescriptionLock();
 
   submitButton?.addEventListener('click', submitRelayForm);
@@ -595,15 +571,13 @@ async function init() {
       try {
         await loadSeasonOptions();
         fillSeasonSelect(document.getElementById('relay-season'), { uppercase: true });
-        await fillDungeonOptions();
-        await fillRelicSeriesOptions();
+        await Promise.all([fillDungeonOptions(), fillRelicSeriesOptions()]);
       } catch (error) {
         showFeedback(error.message, 'error');
       }
     }
-    if (!SERVER_DATA_GIDS.has(String(event.detail?.gid || ''))) return;
+    if (!['servers', 'serverSubmissions'].some((key) => getSheetDefinition(key).gid === Number(event.detail?.gid))) return;
     const savedState = getRelayFormState();
-    serverRowsCache = null;
     const refreshedServers = await fetchServerOptionsFromSheet();
     window.__relayServers = refreshedServers;
     fillServerOptions(refreshedServers);

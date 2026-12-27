@@ -913,6 +913,16 @@ const EN_TRANSLATIONS = {
   confirm_clear_local_data: { en: 'Clear inputs for the current record? Other records will be preserved.' },
   local_record_add: { 'zh-Hant': '新增紀錄', 'zh-Hans': '新增记录', en: 'Add record' },
   local_record_default: { 'zh-Hant': '紀錄 {number}', 'zh-Hans': '记录 {number}', en: 'Record {number}' },
+  calculator_storage_switch_warning: {
+    'zh-Hant': '切換紀錄會重新載入頁面，未儲存的變更將遺失。仍要繼續嗎？',
+    'zh-Hans': '切换记录会重新加载页面，未保存的更改将丢失。仍要继续吗？',
+    en: 'Switching records reloads the page. Unsaved changes will be lost. Continue?',
+  },
+  calculator_storage_warning: {
+    'zh-Hant': '無法讀取或儲存本機紀錄。變更可能只保留在此頁，請先記下輸入值再重新載入。',
+    'zh-Hans': '无法读取或保存本地记录。更改可能只保留在此页，请先记下输入值再重新加载。',
+    en: 'Could not read or save local records. Changes may only last on this page. Copy your inputs before reloading.',
+  },
   local_record_error: { 'zh-Hant': '無法儲存紀錄變更，請檢查瀏覽器儲存空間。', 'zh-Hans': '无法保存记录更改，请检查浏览器存储空间。', en: 'Could not save record changes. Check browser storage availability.' },
   local_record_name: { 'zh-Hant': '紀錄名稱', 'zh-Hans': '记录名称', en: 'Record name' },
   local_record_select: { 'zh-Hant': '目前紀錄', 'zh-Hans': '当前记录', en: 'Current record' },

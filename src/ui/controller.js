@@ -4,7 +4,6 @@ import { loadSeasonOptions, fillSeasonSelect } from '../services/seasons.js';
 
 import {
   state,
-  STORAGE_KEY,
   seasonOptions,
   loadDataForSeason,
   clearRemoteDataMemoryCaches,
@@ -41,9 +40,12 @@ import {
   convertExperienceToAbsolute,
   parseExperienceInput,
 } from '../core/experience.js';
-import { loadRallyRules, loadServers, parseCsvRows } from '../services/dataService.js';
+import { loadRallyRules, loadServers, loadSheetRows } from '../services/dataService.js';
 import { getSheetDefinition } from '../services/sheetRegistry.js';
-import { CACHE_FALLBACK_EVENT, CACHE_UPDATED_EVENT, fetchTextWithCache } from '../services/dataCache.js';
+import { CACHE_FALLBACK_EVENT, CACHE_UPDATED_EVENT } from '../services/dataCache.js';
+import {
+  clearCalculatorData, hasStorageFailures, readCalculatorData, readSavedSeason, watchStorageFailures, writeCalculatorData,
+} from '../services/storageService.js';
 import { setReadOnlyField, summaryMetric } from '../shared/components.js';
 import { validateTargetInputs } from './targetValidation.js';
 import { isValidTargetLevel } from '../core/targetLevels.js';
@@ -66,14 +68,6 @@ import { mountLocalRecordControls } from '../features/local-records/controls.js'
 
 export const globalStore = createGlobalStore();
 
-/* ============================================================
- * Google Sheet published CSV settings.
- * Expected columns: server_name, description, time.
- * ============================================================ */
-const TIME_PRESETS_SHEET = {
-  id: '1boxKipNVI-tCaJEaX-AoOTijEgKcxKfilhbtxkLbX-E',
-  gid: '859085671',
-};
 const seasonMergeMap = {
   s1: 'merge_2',
   s2: 'merge_4',
@@ -97,22 +91,6 @@ const DUNGEON_CATEGORY = '【副本開啟】';
 const DUNGEON_ANCHOR_LABEL = '淨心護甲';
 const DUNGEON_OPEN_INTERVAL_DAYS = 14;
 const CURRENT_SEASON_DUNGEON_COUNT = 12;
-const DUNGEON_POWER_SHEET = {
-  id: '1boxKipNVI-tCaJEaX-AoOTijEgKcxKfilhbtxkLbX-E',
-  gid: '2044399102',
-};
-const EQUIPMENT_RATING_SHEET = {
-  id: '1boxKipNVI-tCaJEaX-AoOTijEgKcxKfilhbtxkLbX-E',
-  gid: '1012321192',
-};
-const PRIMORDIAL_RECOMMENDATION_SHEET = {
-  id: '1boxKipNVI-tCaJEaX-AoOTijEgKcxKfilhbtxkLbX-E',
-  gid: '1955218134',
-};
-const GIFT_CALCULATOR_SHEET = {
-  id: '1boxKipNVI-tCaJEaX-AoOTijEgKcxKfilhbtxkLbX-E',
-  gid: '547650001',
-};
 const DUNGEON_DIFFICULTIES = ['普通', '困難', '惡夢', '煉獄', '深淵'];
 const PRIMORDIAL_RECOMMENDATION_TIERS = [
   ['normal', 'recommendation_normal'],
@@ -187,8 +165,6 @@ const TARGET_RECOMMENDATION_FIELDS = {
   relic_level: 'target-relic_resonance',
 };
 const CURRENT_LEVEL_CATEGORIES = ['equipment', 'skill', 'pet'];
-let dungeonPowerRowsCache = null;
-let primordialRecommendationRowsCache = null;
 let fragmentRowsCache = null;
 let dungeonFragmentYieldRowsCache = null;
 let giftRowsCache = null;
@@ -610,10 +586,6 @@ function getCsvValue(row, headers, names) {
   return '';
 }
 
-function getGoogleSheetCsvUrl(sheet) {
-  return `https://docs.google.com/spreadsheets/d/${sheet.id}/export?format=csv&gid=${sheet.gid}`;
-}
-
 function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -658,14 +630,11 @@ function formatPowerRequirement(value) {
 }
 
 async function fetchDungeonPowerRows() {
-  if (dungeonPowerRowsCache) return dungeonPowerRowsCache;
-
-  const url = `https://docs.google.com/spreadsheets/d/${DUNGEON_POWER_SHEET.id}/export?format=csv&gid=${DUNGEON_POWER_SHEET.gid}`;
   try {
-    const rows = parseCsvRows(await fetchTextWithCache('google-sheet:dungeon-power', url));
+    const rows = await loadSheetRows('dungeons');
     const headers = (rows.shift() || []).map(normalizeHeader);
 
-    dungeonPowerRowsCache = rows
+    return rows
       .map((row) => {
         const powers = {};
         DUNGEON_DIFFICULTIES.forEach((difficulty) => {
@@ -685,10 +654,8 @@ async function fetchDungeonPowerRows() {
       .filter((row) => row.dungeon_name);
   } catch (err) {
     console.warn('[dungeon power] fetch failed', err);
-    dungeonPowerRowsCache = [];
+    return [];
   }
-
-  return dungeonPowerRowsCache;
 }
 
 function parseNumberValue(value) {
@@ -810,13 +777,8 @@ function parseFragmentRowsFromCsvRows(rows) {
 }
 
 async function fetchFragmentRows() {
-  if (fragmentRowsCache) return fragmentRowsCache;
-
-  const url = getGoogleSheetCsvUrl(DUNGEON_POWER_SHEET);
   try {
-    fragmentRowsCache = parseFragmentRowsFromCsvRows(
-      parseCsvRows(await fetchTextWithCache('google-sheet:dungeon-power', url))
-    );
+    fragmentRowsCache = parseFragmentRowsFromCsvRows(await loadSheetRows('dungeons'));
   } catch (err) {
     console.warn('[fragment calculator] fetch failed', err);
     fragmentRowsCache = null;
@@ -828,12 +790,6 @@ async function fetchFragmentRows() {
 
 function getHeaderIndex(headers, names) {
   return headers.findIndex((header) => names.some((name) => header === name));
-}
-
-async function fetchGoogleSheetCsvRows(sheet) {
-  const gid = String(sheet?.gid || 'unknown');
-  const text = await fetchTextWithCache(`google-sheet:${gid}`, getGoogleSheetCsvUrl(sheet));
-  return parseCsvRows(text);
 }
 
 function getEquipmentDisplayNamesFromSheetRow(row, headers, groupName, columnMap) {
@@ -905,8 +861,8 @@ async function loadEquipmentSeasonScoreData() {
   if (equipmentSeasonScoreDataPromise) return equipmentSeasonScoreDataPromise;
 
   equipmentSeasonScoreDataPromise = Promise.all([
-    fetchGoogleSheetCsvRows(DUNGEON_POWER_SHEET),
-    fetchGoogleSheetCsvRows(EQUIPMENT_RATING_SHEET),
+    loadSheetRows('dungeons'),
+    loadSheetRows('seasonScore'),
   ])
     .then(([scoreRows, ratingRows]) => {
       equipmentSeasonScoreRows = parseEquipmentSeasonScoreRows(scoreRows);
@@ -916,7 +872,8 @@ async function loadEquipmentSeasonScoreData() {
       console.warn('[equipment season score] fetch failed', error);
       equipmentSeasonScoreRows = [];
       equipmentRatingThresholds = {};
-    });
+    })
+    .finally(() => { equipmentSeasonScoreDataPromise = null; });
 
   return equipmentSeasonScoreDataPromise;
 }
@@ -956,13 +913,8 @@ function parseDungeonFragmentYieldRows(csvRows) {
 }
 
 async function fetchDungeonFragmentYieldRows() {
-  if (dungeonFragmentYieldRowsCache) return dungeonFragmentYieldRowsCache;
-
-  const url = getGoogleSheetCsvUrl(DUNGEON_POWER_SHEET);
   try {
-    dungeonFragmentYieldRowsCache = parseDungeonFragmentYieldRows(
-      parseCsvRows(await fetchTextWithCache('google-sheet:dungeon-power', url))
-    );
+    dungeonFragmentYieldRowsCache = parseDungeonFragmentYieldRows(await loadSheetRows('dungeons'));
   } catch (err) {
     console.warn('[fragment dungeon yield] fetch failed', err);
     dungeonFragmentYieldRowsCache = [];
@@ -995,15 +947,12 @@ function getGiftQualityRows(rows) {
 }
 
 async function fetchGiftCalculatorRows() {
-  if (giftRowsCache) return giftRowsCache;
-
-  const url = getGoogleSheetCsvUrl(GIFT_CALCULATOR_SHEET);
   try {
-    const [seasons, csv] = await Promise.all([
+    const [seasons, rows] = await Promise.all([
       loadSeasonOptions(),
-      fetchTextWithCache('google-sheet:gift-calculator', url),
+      loadSheetRows('gifts'),
     ]);
-    const parsed = parseGiftSheet(parseCsvRows(csv), seasons);
+    const parsed = parseGiftSheet(rows, seasons);
     giftKingdoms = parsed.kingdoms;
     giftRowsCache = parsed.rows;
   } catch (err) {
@@ -1016,14 +965,11 @@ async function fetchGiftCalculatorRows() {
 }
 
 async function fetchPrimordialRecommendationRows() {
-  if (primordialRecommendationRowsCache) return primordialRecommendationRowsCache;
-
-  const url = getGoogleSheetCsvUrl(PRIMORDIAL_RECOMMENDATION_SHEET);
   try {
-    const rows = parseCsvRows(await fetchTextWithCache('google-sheet:primordial-recommendations', url));
+    const rows = await loadSheetRows('primordialRecommendations');
     const headers = (rows.shift() || []).map(normalizeHeader);
 
-    primordialRecommendationRowsCache = rows
+    return rows
       .map((row) => ({
         season_id: normalizeSeasonId(getCsvValue(row, headers, ['season', '賽季'])),
         type: getCsvValue(row, headers, ['type', '檔位']).toLowerCase(),
@@ -1036,10 +982,8 @@ async function fetchPrimordialRecommendationRows() {
       .filter((row) => row.season_id && row.type);
   } catch (err) {
     console.warn('[primordial recommendations] fetch failed', err);
-    primordialRecommendationRowsCache = [];
+    return [];
   }
-
-  return primordialRecommendationRowsCache;
 }
 
 function getRecommendationForCurrentSeason(rows, type) {
@@ -1295,15 +1239,6 @@ function triggerRecalculate(containers) {
   saveAllInputs();
 }
 
-function clearControllerRemoteRowsCaches() {
-  dungeonPowerRowsCache = null;
-  primordialRecommendationRowsCache = null;
-  fragmentRowsCache = null;
-  dungeonFragmentYieldRowsCache = null;
-  giftRowsCache = null;
-  serverRowsCache = null;
-}
-
 function setGlobalDataStatus(status, message) {
   const element = document.getElementById('global-data-status');
   if (!element) return;
@@ -1342,14 +1277,14 @@ function bindDataCacheHandlers(containers) {
         return;
       }
     }
-    if (giftRowsCache && (
+    if (globalStore.getState().activeTool === 'gift' && giftRowsCache && (
       Number(event.detail?.gid) === getSheetDefinition('seasonScore').gid ||
-      event.detail?.cacheKey === 'google-sheet:gift-calculator'
+      Number(event.detail?.gid) === getSheetDefinition('gifts').gid
     )) {
-      saveAllInputs();
+      saveAllInputs('gift');
       giftRowsCache = null;
       try {
-        await renderGiftCalculator(JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'));
+        await renderGiftCalculator(readCalculatorData());
       } catch (error) {
         setGlobalDataStatus('error', error.message);
         return;
@@ -1362,8 +1297,7 @@ function bindDataCacheHandlers(containers) {
       getSheetDefinition('serverSubmissions').gid,
     ]);
     if (serverGids.has(Number(event.detail?.gid))) {
-      clearControllerRemoteRowsCaches();
-      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+      const saved = readCalculatorData();
       void initGlobalContext(containers, saved).catch((error) => {
         console.error('[server data refresh]', error);
       });
@@ -1454,8 +1388,6 @@ function setupAutoUpdate() {
 }
 
 async function fetchServerRows() {
-  if (serverRowsCache) return serverRowsCache;
-
   try {
     const rows = await loadServers();
     serverRowsCache = rows
@@ -1482,10 +1414,9 @@ async function fetchServerRows() {
   }
 }
 
-async function fetchTimePresetsFromSheet(dungeonPowerRows = []) {
-  const url = getGoogleSheetCsvUrl(TIME_PRESETS_SHEET);
+async function fetchTimePresetsFromSheet() {
   try {
-    const rows = parseCsvRows(await fetchTextWithCache('google-sheet:time-presets', url));
+    const rows = await loadSheetRows('serverSubmissions');
     const headers = (rows.shift() || []).map(normalizeHeader);
 
     const out = [];
@@ -1527,7 +1458,7 @@ async function fetchTimePresetsFromSheet(dungeonPowerRows = []) {
         iso: isoTime,
       });
     });
-    return withGeneratedDungeonOpenTimes(withDerivedSeasonEndTimes(out), dungeonPowerRows);
+    return withDerivedSeasonEndTimes(out);
   } catch (err) {
     console.warn('[time presets] Google data is unavailable', err);
     return [];
@@ -1562,7 +1493,7 @@ async function restoreSeasonOptions(containers, saved) {
     retry.addEventListener('click', async () => {
       retry.disabled = true;
       flushInputUpdates();
-      const latest = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+      const latest = readCalculatorData();
       if (!await restoreSeasonOptions(containers, latest)) return;
       globalStore.update({ seasonId: state.seasonId });
       try {
@@ -1587,8 +1518,8 @@ function initSeasonSelector(containers, saved = null) {
 
   fillSeasonSelect(seasonSelector);
 
-  const data = saved ?? JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-  const savedSeason = data['season-select'];
+  const data = saved ?? readCalculatorData();
+  const savedSeason = data['season-select'] ?? data.seasonId ?? data.season ?? readSavedSeason();
   const defaultId = seasonOptions[0].id;
 
   if (savedSeason && seasonOptions.some((s) => s.id === savedSeason)) {
@@ -1603,9 +1534,9 @@ function initSeasonSelector(containers, saved = null) {
     state.seasonId = seasonSelector.value;
     globalStore.update({ seasonId: state.seasonId });
 
-    const latest = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+    const latest = readCalculatorData();
     latest['season-select'] = state.seasonId;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(latest));
+    writeCalculatorData(latest);
 
     await handleSeasonChange(containers);
   }, { signal: controllerEvents.signal });
@@ -1742,7 +1673,8 @@ function bindTargetTimeFormToggle() {
     });
 
 
-    localStorage.setItem(ACTIVE_PAGE_STORAGE_KEY, targetPage);
+    try { localStorage.setItem(ACTIVE_PAGE_STORAGE_KEY, targetPage); }
+    catch { /* Navigation remains available without storage. */ }
     if (updateHistory) {
       const tool = pageToTool[targetPage];
       const url = new URL(window.location.href);
@@ -2678,7 +2610,7 @@ function updateGiftCalculatorResult() {
   comparison.innerHTML = renderGiftComparisonTable(comparisonResults);
 }
 
-async function renderGiftCalculator(saved = {}) {
+async function renderGiftCalculator(saved = {}, isCurrent = () => true) {
   const status = document.getElementById('gift-calculator-status');
   const currentLevelInput = document.getElementById('gift-current-level');
   const targetLevelInput = document.getElementById('gift-target-level');
@@ -2691,6 +2623,7 @@ async function renderGiftCalculator(saved = {}) {
 
   if (status) status.textContent = t('gift_loading');
   await fetchGiftCalculatorRows();
+  if (!isCurrent()) return;
   const savedRecipientType = getGiftRecipientType(saved['gift-recipient-type']);
   const { levelRows, qualityRows } = getGiftRowsData(savedRecipientType.id);
 
@@ -2742,11 +2675,11 @@ async function renderGiftCalculator(saved = {}) {
   });
   giftKingdoms.forEach((kingdom) => {
     const input = document.getElementById(`gift-coins-${kingdom.id}`);
-    if (input) input.value = saved[input.id] || '0';
+    if (input) input.value = saved[input.id] ?? '0';
   });
   ownedGiftRows.forEach((row, index) => {
     const input = document.getElementById(`gift-owned-${index}`);
-    if (input) input.value = saved[input.id] || '0';
+    if (input) input.value = saved[input.id] ?? '0';
   });
 
   [recipientTypeSelect, categorySelect].forEach((select) => {
@@ -2797,13 +2730,13 @@ function filterRowsForCurrentAndPreviousFinal(rows) {
   ));
 }
 
-function updateFragmentFeeRates() {
+function updateFragmentFeeRates(savedRate) {
   const discount = document.getElementById('fragment-discount-fee')?.checked || false;
   const feeSelect = document.getElementById('fragment-fee-rate');
   if (!feeSelect) return;
 
   const mode = discount ? 'discount' : 'normal';
-  const current = feeSelect.value;
+  const current = String(savedRate ?? feeSelect.value);
   const rates = FRAGMENT_FEE_RATES[mode];
   feeSelect.innerHTML = rates.map((rate) => `<option value="${rate}">${rate}%</option>`).join('');
   feeSelect.value = rates.map(String).includes(current) ? current : String(rates[0]);
@@ -2973,13 +2906,14 @@ function updateDungeonFragmentYield() {
   result.innerHTML = rows.map((item) => renderDungeonYieldCard(item)).join('');
 }
 
-async function initFragmentCalculator(saved = {}) {
+async function initFragmentCalculator(saved = {}, isCurrent = () => true) {
   const select = document.getElementById('fragment-kind');
   const status = document.getElementById('fragment-calculator-status');
   if (!select) return;
 
   if (status) status.textContent = t('fragment_loading');
   const rows = await fetchFragmentRows();
+  if (!isCurrent()) return;
   const visibleRows = filterRowsForCurrentAndPreviousFinal(rows);
   select.innerHTML = visibleRows.map((row) => {
     const index = rows.indexOf(row);
@@ -2998,15 +2932,16 @@ async function initFragmentCalculator(saved = {}) {
     if (status) status.textContent = t('fragment_loaded_status', { count: visibleRows.length });
   }
 
-  updateFragmentFeeRates();
+  updateFragmentFeeRates(saved['fragment-fee-rate']);
   updateFragmentCalculator();
 }
 
-async function initDungeonFragmentYield(saved = {}) {
+async function initDungeonFragmentYield(saved = {}, isCurrent = () => true) {
   const select = document.getElementById('fragment-dungeon-select');
   if (!select) return;
 
   const rows = await fetchDungeonFragmentYieldRows();
+  if (!isCurrent()) return;
   const visibleRows = filterRowsForCurrentAndPreviousFinal(rows);
   select.innerHTML = visibleRows.map((row) => {
     const index = rows.indexOf(row);
@@ -3027,7 +2962,7 @@ async function initDungeonFragmentYield(saved = {}) {
 }
 
 function readTargetDomValues() {
-  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+  const saved = readCalculatorData();
   const values = {};
   document.querySelectorAll('[data-target-level]').forEach((input) => {
     if (input.value !== '' || Object.hasOwn(saved, input.id) || !input.closest('.hidden')) {
@@ -3151,8 +3086,9 @@ async function initGlobalContext(containers, saved = {}) {
   globalContextEvents.abort();
   globalContextEvents = new AbortController();
   const signal = globalContextEvents.signal;
-  const savedPlayerNumber = normalizePlayerNumber(saved.playerNumber || saved['player-code-input'] || '');
-  const savedServerValue = String(saved.serverId || saved['server-select'] || saved.serverName || '').trim();
+  const current = globalStore.getState();
+  const savedPlayerNumber = normalizePlayerNumber(saved['player-code-input'] ?? saved.playerNumber ?? current.playerNumber);
+  const savedServerValue = String(saved['server-select'] ?? saved.serverId ?? saved.serverName ?? current.serverId ?? '').trim();
   const savedServer = findServerById(servers, savedServerValue)
     || servers.find((server) => server.server_name === savedServerValue)
     || null;
@@ -3187,10 +3123,10 @@ async function initGlobalContext(containers, saved = {}) {
   };
 
   const persistLegacyCompatibility = (context) => {
-    const data = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+    const data = readCalculatorData();
     data['player-code-input'] = context.playerNumber;
     data['server-select'] = context.serverId;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    writeCalculatorData(data);
   };
 
   const notifyContext = (context, source, previous) => {
@@ -3242,7 +3178,6 @@ async function initGlobalContext(containers, saved = {}) {
 
     if (source !== 'initial-load' && next.serverId !== previous.serverId) {
       await initTargetTimeControls(containers);
-      triggerRecalculate(containers);
       updateTargetTimeFormDefaults();
     }
   };
@@ -3398,10 +3333,11 @@ async function initTargetTimeControls(containers, isCurrent = () => true) {
 
   if (!presetSel || !displayBox || !customInput || !hiddenField) return;
 
-  const dungeonPowerRows = await fetchDungeonPowerRows();
-  const allPresets = await fetchTimePresetsFromSheet(dungeonPowerRows);
-  await fetchServerRows();
+  const [dungeonPowerRows, presets] = await Promise.all([
+    fetchDungeonPowerRows(), fetchTimePresetsFromSheet(), serverRowsCache?.length ? serverRowsCache : fetchServerRows(),
+  ]);
   if (!isCurrent()) return;
+  const allPresets = withGeneratedDungeonOpenTimes(presets, dungeonPowerRows);
   const selectedServerRow = getSelectedServerRow();
   const selectedSeasonId = normalizeSeasonId(state.seasonId);
 
@@ -3453,7 +3389,7 @@ async function initTargetTimeControls(containers, isCurrent = () => true) {
   optCustom.textContent = t('custom_target_time');
   presetSel.appendChild(optCustom);
 
-  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+  const saved = readCalculatorData();
   const savedKey = saved['target-time-preset'];
   if (savedKey && [...presetSel.options].some(o => o.value === savedKey)) {
     presetSel.value = savedKey;
@@ -3504,15 +3440,15 @@ async function initTargetTimeControls(containers, isCurrent = () => true) {
       }
     }
 
-    const data = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+    const data = readCalculatorData();
     data['target-time-preset'] = presetSel.value;
     data['target-time-custom'] = customInput.value || '';
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    writeCalculatorData(data);
 
     updateDaysRemainingFromTarget();
     updateAllMaterialSources();
 
-    triggerRecalculate(containers);
+    if (globalStore.getState().activeTool === 'primordial') triggerRecalculate(containers);
   };
 
   // These controls are refreshed when the server or season changes. Replace
@@ -3655,15 +3591,15 @@ function bindGlobalHandlers(containers) {
     inputValues.set(t, valueOf(t));
     mirrorCompactCurrentLevelInput(t);
     if (t.id.startsWith('equipment-season-')) {
-      queueInputUpdate('equipment', () => { updateEquipmentSeasonScore(); saveAllInputs(); });
+      queueInputUpdate('equipment', () => { updateEquipmentSeasonScore(); saveAllInputs('equipment'); });
       return;
     }
     if (t.id.startsWith('fragment-')) {
-      queueInputUpdate('fragment', () => { updateFragmentCalculator(); saveAllInputs(); });
+      queueInputUpdate('fragment', () => { updateFragmentCalculator(); saveAllInputs('equipment'); });
       return;
     }
     if (t.id.startsWith('gift-')) {
-      queueInputUpdate('gift', () => { updateGiftCalculatorResult(); saveAllInputs(); });
+      queueInputUpdate('gift', () => { updateGiftCalculatorResult(); saveAllInputs('gift'); });
       return;
     }
     markTargetRecommendationCustom(t);
@@ -3682,33 +3618,34 @@ function bindGlobalHandlers(containers) {
     const t = e.target;
     if (!['INPUT', 'SELECT'].includes(t.tagName) || !isCalculatorInput(t)) return;
     if (t.id === 'relic-completed-level' || t.id === 'relic-next-progress') {
-      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+      const saved = readCalculatorData();
       delete saved['relic-migration-needs-reentry'];
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+      writeCalculatorData(saved);
       document.querySelector('[data-relic-migration-notice]')?.remove();
     }
     const alreadyUpdated = t.tagName === 'INPUT' && inputValues.has(t) && inputValues.get(t) === valueOf(t);
     flushInputUpdates();
     if (alreadyUpdated) return;
     if (t.id === 'job-select') {
-      initEquipmentSeasonScore().then(() => saveAllInputs());
+      saveAllInputs('job');
+      void initEquipmentSeasonScore(readCalculatorData());
       return;
     }
     if (t.id.startsWith('equipment-season-')) {
       updateEquipmentSeasonScore();
-      saveAllInputs();
+      saveAllInputs('equipment');
       return;
     }
     if (t.id.startsWith('fragment-')) {
       if (t.id === 'fragment-discount-fee') updateFragmentFeeRates();
       if (t.id === 'fragment-dungeon-select') updateDungeonFragmentYield();
       updateFragmentCalculator();
-      saveAllInputs();
+      saveAllInputs('equipment');
       return;
     }
     if (t.id.startsWith('gift-')) {
       updateGiftCalculatorResult();
-      saveAllInputs();
+      saveAllInputs('gift');
       return;
     }
     if (t.tagName === 'INPUT') markTargetRecommendationCustom(t);
@@ -3760,7 +3697,7 @@ function bindGlobalHandlers(containers) {
       checkbox.checked = feeButton.dataset.mode === 'discount';
       updateFragmentFeeRates();
       updateFragmentCalculator();
-      saveAllInputs();
+      saveAllInputs('equipment');
       return;
     }
 
@@ -3774,7 +3711,7 @@ function bindGlobalHandlers(containers) {
     if (retry) {
       retry.disabled = true;
       saveAllInputs();
-      initializeActiveFeature(containers, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'), { retryMissing: true });
+      initializeActiveFeature(containers, readCalculatorData(), { retryMissing: true });
       return;
     }
 
@@ -3849,13 +3786,11 @@ async function initializeActiveFeature(containers, saved = {}, { refresh = false
   }
   window.dispatchEvent(new CustomEvent('sxstx:results'));
   setFeatureLoading(tool);
-  if (refresh) {
-    clearControllerRemoteRowsCaches();
-    clearRemoteDataMemoryCaches();
-  }
+  if (refresh) clearRemoteDataMemoryCaches();
 
   try {
-    loadAllInputs(['season-select']);
+    loadAllInputs([], tool);
+    if (tool === 'primordial') loadAllInputs([], 'job');
     if (tool === 'primordial') {
       const costsOnly = retryMissing && state.missingFiles.every((key) => key.endsWith('UpgradeCosts'));
       const applied = await loadDataForSeason(seasonId, isCurrent, retryMissing);
@@ -3883,12 +3818,16 @@ async function initializeActiveFeature(containers, saved = {}, { refresh = false
       }
       triggerRecalculate(containers);
     } else if (tool === 'equipment') {
-      await Promise.all([initEquipmentSeasonScore(saved, isCurrent), initFragmentCalculator(saved), initDungeonFragmentYield(saved)]);
+      await Promise.all([
+        initEquipmentSeasonScore(saved, isCurrent),
+        initFragmentCalculator(saved, isCurrent),
+        initDungeonFragmentYield(saved, isCurrent),
+      ]);
       if (!isCurrent()) return;
       updateFragmentFeeRates();
       updateFragmentCalculator();
     } else if (tool === 'gift') {
-      await renderGiftCalculator(saved);
+      await renderGiftCalculator(saved, isCurrent);
     } else if (tool === 'world-rally') {
       await initWorldRally();
     } else if (tool === 'contribution') {
@@ -3930,11 +3869,7 @@ async function handleSeasonChange(containers) {
     if (isCurrent()) console.warn('[season presets]', error);
   });
   if (!isCurrent()) return;
-  await initializeActiveFeature(
-    containers,
-    JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'),
-    { refresh: true }
-  );
+  await initializeActiveFeature(containers, readCalculatorData());
   if (state.seasonId === seasonId) updateTargetTimeFormDefaults();
 }
 
@@ -4106,22 +4041,35 @@ async function initializeApplication() {
     async restorePreferences() {
       await initLanguage();
       recordControls = mountLocalRecordControls(document.getElementById('local-record-controls'), {
-        beforeSwitch: flushInputUpdates,
+        beforeSwitch() {
+          flushInputUpdates();
+          if (hasStorageFailures() && !confirm(t('calculator_storage_switch_warning'))) {
+            throw new Error('Unsaved local changes');
+          }
+        },
       });
       recordControls.disabled = isAppLoading;
+      const warning = document.createElement('p');
+      warning.id = 'calculator-storage-warning';
+      warning.className = 'notice-panel notice-panel--warning';
+      warning.setAttribute('role', 'alert');
+      warning.dataset.i18n = 'calculator_storage_warning';
+      warning.textContent = t('calculator_storage_warning');
+      document.getElementById('local-record-controls').append(warning);
+      watchStorageFailures((failed) => { warning.hidden = !failed; });
       renderAll(containers);
       enhanceStaticFieldTooltips();
       bindTooltipLayers();
       bindGlobalHandlers(containers);
       bindDataCacheHandlers(containers);
-      saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+      saved = readCalculatorData();
       bindTargetTimeFormToggle();
       await restoreSeasonOptions(containers, saved);
 
       const clearLocalDataBtn = document.getElementById('clear-local-data-btn');
       clearLocalDataBtn?.addEventListener('click', () => {
         if (confirm(t('confirm_clear_local_data'))) {
-          localStorage.removeItem(STORAGE_KEY);
+          if (!clearCalculatorData()) return;
           alert(t('alert_local_data_cleared'));
           location.reload();
         }
@@ -4158,17 +4106,17 @@ async function initializeApplication() {
       refreshSeasonSelectorLabels();
       applyMobileSectionOrder();
       renderAll(containers);
-      initializeActiveFeature(containers, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'));
+      initializeActiveFeature(containers, readCalculatorData());
     });
     window.addEventListener('resize', applyMobileSectionOrder, { passive: true });
     window.addEventListener('sxstx:tool-change', () => {
       flushInputUpdates();
-      initializeActiveFeature(containers, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'));
+      initializeActiveFeature(containers, readCalculatorData());
     });
     window.addEventListener(UPGRADE_REPORTS_UPDATED_EVENT, (event) => {
       if (globalStore.getState().activeTool === 'primordial' && event.detail?.season === state.seasonId) {
         flushInputUpdates();
-        initializeActiveFeature(containers, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'));
+        initializeActiveFeature(containers, readCalculatorData());
       }
     });
 

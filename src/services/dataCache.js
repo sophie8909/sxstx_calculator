@@ -19,7 +19,8 @@ function getStorageKey(cacheKey) {
 }
 
 function canUseStorage() {
-  return typeof localStorage !== 'undefined';
+  try { return typeof localStorage !== 'undefined'; }
+  catch { return false; }
 }
 
 function emitCacheEvent(name, detail) {
@@ -156,18 +157,20 @@ async function fetchRemoteText(cacheKey, url, options) {
         }
       }
 
-      const previous = readCache(cacheKey);
+      const previous = readCache(cacheKey) || options.previous;
       const signature = validation?.signature || text;
       const previousSignature = previous?.signature || previous?.data;
       writeCache(cacheKey, text, signature);
       return {
         text,
-        changed: Boolean(previous && previousSignature !== signature),
+        changed: Boolean(previous && previous.data !== text && previousSignature !== signature),
       };
     } finally {
       clearTimeout(timer);
     }
-  })().finally(() => pendingRequests.delete(cacheKey));
+  })().finally(() => {
+    if (pendingRequests.get(cacheKey) === request) pendingRequests.delete(cacheKey);
+  });
 
   pendingRequests.set(cacheKey, request);
   return request;
@@ -176,12 +179,14 @@ async function fetchRemoteText(cacheKey, url, options) {
 function refreshInBackground(cacheKey, url, options) {
   return fetchRemoteText(cacheKey, url, options)
     .then((result) => {
+      options.onBackgroundResult?.(result.text);
       if (result.changed) {
         emitCacheEvent(CACHE_UPDATED_EVENT, { cacheKey, url, ...options.metadata });
       }
       return result.text;
     })
     .catch((error) => {
+      options.onBackgroundResult?.(null);
       emitCacheEvent(CACHE_FALLBACK_EVENT, {
         cacheKey,
         url,
@@ -194,17 +199,17 @@ function refreshInBackground(cacheKey, url, options) {
 }
 
 export async function fetchTextWithCache(cacheKey, url, options = {}) {
-  const { refresh = false, validate, ...requestOptions } = options;
-  const cached = readCache(cacheKey);
-
-  if (cached && !refresh) {
+  const { refresh = false, validate, legacyKeys = [], ...requestOptions } = options;
+  for (const key of refresh ? [] : [cacheKey, ...legacyKeys]) {
+    const cached = readCache(key);
+    if (!cached) continue;
     try {
+      validateGenericResponse(cached.data, '', requestOptions.metadata || {});
       if (validate) await validate(cached.data, { cached: true, metadata: requestOptions.metadata || {} });
-      else validateGenericResponse(cached.data, '', requestOptions.metadata || {});
-      refreshInBackground(cacheKey, url, { ...requestOptions, validate }).catch(() => {});
+      refreshInBackground(cacheKey, url, { ...requestOptions, validate, previous: cached }).catch(() => {});
       return cached.data;
     } catch {
-      removeCache(cacheKey);
+      removeCache(key);
     }
   }
 

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { loadSeasonOptions, seasonOptions } from '../src/services/seasons.js';
+import { loadSheet, loadSheetRows } from '../src/services/dataService.js';
 import * as adapter from '../src/features/progression/legacyAdapter.js';
 import { SHEETS } from '../src/services/sheetRegistry.js';
 import { clearPendingDataCacheRefreshes } from '../src/services/dataCache.js';
@@ -41,6 +43,39 @@ function mockSheets(t, intercept) {
   });
   return calls;
 }
+
+test('cold catalog, progression and equipment share sheets and start independent requests together', async (t) => {
+  const original = [...seasonOptions];
+  t.after(() => seasonOptions.splice(0, seasonOptions.length, ...original));
+  const settings = Promise.withResolvers();
+  const calls = mockSheets(t, (key) => {
+    if (key === 'gameSettings') return settings.promise;
+    if (key === 'seasonScore') return new Response('title\nseason,equipment_c,star_basis,extra\nS2,"1,234",,"a, b"\ns3,5,8,');
+    if (key === 'resources') return new Response('resource,season,type,avg_defaults,note\nstone,,dungeon,,"one\ntwo"\nsand,s3,dungeon,9,');
+    if (key === 'dungeons') return new Response('賽季,副本,碎片,碎片\ns2,A,001,002');
+  });
+  adapter.state.seasonId = 's2';
+  await loadSeasonOptions();
+  const progression = adapter.loadDataForSeason('s2');
+  for (const key of ['gameSettings', 'resources', 'petUpgradeCosts']) assert.ok(calls.includes(key));
+  settings.resolve();
+  assert.equal(await progression, true);
+  const [equipment, fragments, power] = await Promise.all([
+    loadSheetRows('seasonScore'), loadSheetRows('dungeons'), loadSheetRows('dungeons'),
+  ]);
+  fragments.shift();
+  assert.deepEqual(power[0], ['賽季', '副本', '碎片', '碎片']);
+  assert.equal(power[1][2], '001');
+  assert.equal(equipment[1][1], '1,234');
+  assert.equal(adapter.state.seasonScore.s2.equipment_c, 1234);
+  assert.equal(adapter.state.seasonScore.s2.star_basis, 0);
+  assert.equal(adapter.state.seasonScore.s2.extra, 'a, b');
+  assert.equal((await loadSheet('seasonScore'))[0].star_basis, '');
+  assert.equal(adapter.state.resource.dungeon.stone.note, 'one\ntwo');
+  assert.equal(adapter.state.resource.dungeon.stone.avg_defaults, 0);
+  assert.equal(adapter.state.resource.dungeon.sand, undefined);
+  assert.equal(calls.length, new Set(calls).size);
+});
 
 for (const fail of [false, true]) {
   test('late S2 ' + (fail ? 'failure' : 'success') + ' leaves S3 data, settings and warnings intact', async (t) => {
@@ -137,7 +172,8 @@ test('cold season failure keeps navigation live and repeated retries bind the se
       dispatchEvent() {}, scrollTo() {}, scrollY: 0 },
     URL, URLSearchParams, CustomEvent, controllerEvents: new AbortController(), normalizeTool: () => 'primordial',
     globalStore: { update(change) { if (change.activeTool) tool = change.activeTool; } },
-    ACTIVE_PAGE_STORAGE_KEY: 'tool', STORAGE_KEY: 'data', localStorage: { getItem: () => '{}', setItem() {} },
+    readSavedSeason: () => undefined,
+    ACTIVE_PAGE_STORAGE_KEY: 'tool', readCalculatorData: () => ({}), localStorage: { getItem: () => '{}', setItem() {} },
     t: (key) => key, renderWorldRallyFromGlobalState() {}, flushInputUpdates() {},
     async loadSeasonOptions() { if (++attempts < 3) throw Error('offline'); },
     seasonOptions: [{ id: 's3' }], fillSeasonSelect() {}, initGlobalContext() {},

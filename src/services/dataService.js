@@ -1,17 +1,13 @@
 import { fetchTextWithCache, RemoteDataError } from './dataCache.js';
-import { getSheetDefinition, SPREADSHEET_ID } from './sheetRegistry.js';
+import { getSheetDefinition, isSeasonId, SPREADSHEET_ID } from './sheetRegistry.js';
 import { mergeServerRows, normalizeSubmittedServerRows } from '../core/serverData.js';
 import { fillMissingUpgradeExperience } from '../core/upgradeExperience.js';
 import { RELIC_SAND_UNITS, UPGRADE_REPORT_TYPES } from '../features/contribution/upgrade-schema.js';
 
 const requestCache = new Map();
 
-if (typeof window !== 'undefined') {
-  window.addEventListener('sxstx:data-cache-updated', (event) => {
-    const gid = Number(event.detail?.gid);
-    if (Number.isFinite(gid)) requestCache.delete(gid);
-  });
-}
+// Share sequential bootstrap consumers as well as concurrent requests.
+const MEMORY_TTL_MS = 60_000;
 
 export class SheetDataError extends RemoteDataError {
   constructor(code, message, definition, metadata = {}, options = {}) {
@@ -119,8 +115,7 @@ function findHeaderRowIndex(csvRows, definition) {
   });
 }
 
-export function rowsToObjects(csvRows, definition) {
-  const headerIndex = findHeaderRowIndex(csvRows, definition);
+export function rowsToObjects(csvRows, definition, headerIndex = findHeaderRowIndex(csvRows, definition)) {
   if (headerIndex < 0) {
     validateSheetHeaders(csvRows[0] || [], definition);
   }
@@ -147,33 +142,64 @@ export function clearDataServiceMemoryCache(gid) {
   else requestCache.delete(Number(gid));
 }
 
-export function loadSheet(sheetKey, { refresh = false, timeoutMs, isCurrent } = {}) {
+function getSheetRequest(sheetKey, { refresh = false, timeoutMs, isCurrent } = {}) {
   const definition = getSheetDefinition(sheetKey);
-  if (refresh) requestCache.delete(definition.gid);
-  if (!requestCache.has(definition.gid)) {
-    let parsed;
-    const request = fetchTextWithCache(
-      `google-sheet:${definition.gid}`,
-      getGoogleSheetCsvUrl(definition.gid),
-      {
-        refresh,
-        timeoutMs,
-        metadata: { sheetKey, sheet: definition.title, gid: definition.gid, isCurrent },
-        validate: (text) => {
-          const objects = rowsToObjects(parseCsvRows(text, definition), definition);
-          parsed = { text, objects };
-          return { signature: JSON.stringify(objects) };
-        },
-      }
-    ).then((text) => parsed?.text === text
-      ? parsed.objects
-      : rowsToObjects(parseCsvRows(text, definition), definition));
-    requestCache.set(definition.gid, request);
-    request.catch(() => {
-      if (requestCache.get(definition.gid) === request) requestCache.delete(definition.gid);
-    });
-  }
-  return requestCache.get(definition.gid);
+  const { gid, legacyCacheKey } = definition;
+  const existing = requestCache.get(gid);
+  if (existing && !refresh && existing.expires > Date.now()) return existing;
+
+  const url = getGoogleSheetCsvUrl(gid);
+  const entry = { expires: Infinity };
+  const parse = (text) => {
+    const rows = parseCsvRows(text, definition);
+    const index = findHeaderRowIndex(rows, definition);
+    const objects = rowsToObjects(rows, definition, index);
+    if (sheetKey === 'seasonScore' && !objects.some((row) => isSeasonId(row.season))) {
+      throw new SheetDataError('sheet_empty_seasons', 'Season data is unavailable.', definition);
+    }
+    return { text, objects, rows: rows.slice(index) };
+  };
+  let parsed;
+  const resolve = (text) => parsed?.text === text ? parsed : parse(text);
+  const discard = () => {
+    if (requestCache.get(gid) === entry) requestCache.delete(gid);
+  };
+  entry.request = fetchTextWithCache(`google-sheet:${gid}`, url, {
+    refresh, timeoutMs,
+    legacyKeys: [legacyCacheKey, `csv:${url}`].filter(Boolean),
+    metadata: { sheetKey, sheet: definition.title, gid, isCurrent },
+    validate(text) {
+      parsed = parse(text);
+      // Changes in repeated columns must also refresh positional consumers.
+      return { signature: JSON.stringify(parsed.rows) };
+    },
+    onBackgroundResult(text) {
+      if (text === null) return discard();
+      const updated = resolve(text);
+      entry.rows = updated.rows;
+      entry.request = Promise.resolve(updated.objects);
+      entry.expires = Date.now() + MEMORY_TTL_MS;
+    },
+  }).then((text) => {
+    const result = resolve(text);
+    entry.rows = result.rows;
+    entry.expires = Date.now() + MEMORY_TTL_MS;
+    return result.objects;
+  });
+  requestCache.set(gid, entry);
+  entry.request.catch(discard);
+  return entry;
+}
+
+export function loadSheet(sheetKey, options) {
+  return getSheetRequest(sheetKey, options).request;
+}
+
+// Positional consumers need original strings, repeated columns and a mutable header list.
+export async function loadSheetRows(sheetKey, options) {
+  const entry = getSheetRequest(sheetKey, options);
+  await entry.request;
+  return entry.rows.map((row) => row.slice());
 }
 
 export function refreshSheet(sheetKey, options = {}) {

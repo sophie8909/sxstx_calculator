@@ -6,6 +6,7 @@ import * as layouts from '../src/core/targetLayouts.js';
 import { renderTargetLevels } from '../src/ui/view.js';
 import { validateTargetInputs } from '../src/ui/targetValidation.js';
 import { saveAllInputs, loadAllInputs, STORAGE_KEY, computeAll } from '../src/features/progression/legacyAdapter.js';
+import { readCalculatorData } from '../src/services/storageService.js';
 
 const controller = await readFile(new URL('../src/ui/controller.js', import.meta.url), 'utf8');
 const section = (start, end) => controller.slice(controller.indexOf(start), controller.indexOf(end));
@@ -51,6 +52,7 @@ test('rendered buttons and record snapshots preserve unequal levels, blanks and 
   const events = {};
   const root = node('div');
   const fields = node('div');
+  fields.id = 'calculator-page-content';
   const apply = node('button');
   apply.id = 'target-apply-all';
   root.append(fields, apply);
@@ -64,8 +66,8 @@ test('rendered buttons and record snapshots preserve unequal levels, blanks and 
     getItem: (key) => storage.get(record + key), setItem: (key, value) => storage.set(record + key, value),
   };
   const context = vm.createContext({ document, window: new EventTarget(), controllerEvents: new AbortController(),
-    isAppLoading: false, clearTimeout, setTimeout, localStorage, STORAGE_KEY, ...layouts, renderTargetLevels,
-    saveAllInputs, loadAllInputs, triggerRecalculate: saveAllInputs, validateTargetInputs, fields });
+    isAppLoading: false, clearTimeout, setTimeout, localStorage, STORAGE_KEY, readCalculatorData, ...layouts, renderTargetLevels,
+    saveAllInputs, loadAllInputs, triggerRecalculate: () => saveAllInputs(), validateTargetInputs, fields });
   vm.runInContext(section('function readTargetDomValues', 'function markTargetRecommendationCustom')
     + section('const pendingInputUpdates', 'function getFeatureStatusTarget')
     + 'bindGlobalHandlers({ targetLevels: fields });', context);
