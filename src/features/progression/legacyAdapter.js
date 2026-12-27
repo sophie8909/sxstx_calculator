@@ -1,15 +1,12 @@
-// model.js
-
 import { loadSheet, loadGameSettings, loadUpgradeCostTablesForSeason, clearDataServiceMemoryCache } from '../../services/dataService.js';
-import { readCalculatorData, writeCalculatorData } from '../../services/storageService.js';
+import { buildMaterialDefaults, buildResourceDataForSeason, buildSeasonScoreData, selectSeasonRows } from './seasonData.js';
+import { clearTargetSummary, updateTargetSummary } from './targetSummary.js';
 import {
   buildCumulativeCostData,
   getCharacterCumulativeExpFromTable,
-  getCumulative as getCumulativeFromTable,
 } from '../../core/upgradeCost.js';
 import {
   calculateSeasonScore as calculateSeasonScoreFromData,
-  calculateSeasonScoreBreakdown,
   calculateUpgradeResults,
   computeEtaToNextLevel as computeEtaToNextLevelFromData,
   computeEtaToTargetLevel as computeEtaToTargetLevelFromData,
@@ -23,6 +20,9 @@ import { t } from '../../i18n-inline.js';
 import { validateTargetInput, validateTargetInputs } from '../../ui/targetValidation.js';
 import { TARGET_LEVEL_LIMIT } from '../../core/targetLevels.js';
 import { normalizeTargetValues } from '../../core/targetLayouts.js';
+
+export { saveAllInputs, loadAllInputs } from './inputSnapshots.js';
+export { getCumulative } from '../../core/upgradeCost.js';
 
 export const MAX_LEVEL = 200;
 export { STORAGE_KEY } from '../../services/storageService.js';
@@ -203,10 +203,7 @@ export async function loadDataForSeason(seasonId, isCurrent = () => true, retryM
   const loadSupplement = async (key, sheetKey, build) => {
     try {
       const rows = await loadSheet(sheetKey, { isCurrent: active });
-      // Legacy formulas expect numeric blanks as zero. Keep the shared sheet intact.
-      const selected = rows.filter((row) => !row.season || row.season === seasonId)
-        .map((row) => Object.fromEntries(Object.entries(row).map(([field, value]) =>
-          [field, field !== 'season' && value === '' ? 0 : value])));
+      const selected = selectSeasonRows(rows, seasonId);
       next[key] = build(selected, seasonId);
     } catch {
       missingFiles.push(key);
@@ -230,94 +227,9 @@ export async function loadDataForSeason(seasonId, isCurrent = () => true, retryM
   }
 }
 
-function buildSeasonScoreData(rows) {
-  const result = {};
-  rows.forEach((r) => {
-    result[r.season] = r;
-  });
-  return result;
-}
-
-function buildResourceDataForSeason(rows, seasonId) {
-  const resourceData = {}; // TODO: { dungeon: { stone: row, ... }, explore: {...}, store: {...} }
-
-  rows.forEach((r) => {
-    const season = String(r.season || '').toLowerCase();
-    if (season && season !== seasonId.toLowerCase()) return;
-
-    const resKey = String(r.resource || '').trim();
-    const typeKey = String(r.type || '').toLowerCase(); // dungeon / explore / store
-    if (!resKey || !typeKey) return;
-
-    if (!resourceData[typeKey]) resourceData[typeKey] = {};
-    resourceData[typeKey][resKey] = r;
-  });
-  console.log('[data load] built resource data for season:', seasonId, resourceData);
-  return resourceData;
-}
 export async function loadMaterialAvgDefaults() {
-  const avgDefaults = {
-    dungeon: {},
-    explore: {},
-    bond: {},
-    store: {},
-  };
-  const rolaCostDefaults = {
-    dungeon: {},
-    explore: {},
-    bond: {},
-    store: {},
-  };
-  const powerCostDefaults = {
-    dungeon: {},
-    explore: {},
-    bond: {},
-    store: {},
-  };
-
-  const resourceData = state.resource || {};
-  const toNum = (v) => {
-    const n = Number(v);
-    return Number.isFinite(n) ? n : undefined;
-  };
-
-  Object.entries(resourceData).forEach(([typeKey, byMat]) => {
-    const type = typeKey.toLowerCase();
-    let targetSource = null;
-    console.log('[data load] processing material avg defaults for type:', type, byMat);
-    if (type === 'dungeon') targetSource = 'dungeon';
-    else if (type === 'explore') targetSource = 'explore';
-    else if (type === 'bond') targetSource = 'bond';
-    else if (type === 'store') targetSource = 'store';
-
-    if (!targetSource) return;
-
-    Object.entries(byMat).forEach(([mat, row]) => {
-      const avg = toNum(row['avg_defaults']);
-      const rolaCost = toNum(row['rola_cost']);
-      const powerCost = toNum(row['power_cost']);
-
-      if (avg !== undefined) {
-        if (!avgDefaults[targetSource]) avgDefaults[targetSource] = {};
-        avgDefaults[targetSource][mat] = avg;
-      }
-      if (rolaCost !== undefined) {
-        if (!rolaCostDefaults[targetSource]) rolaCostDefaults[targetSource] = {};
-        rolaCostDefaults[targetSource][mat] = rolaCost;
-      }
-      if (powerCost !== undefined) {
-        if (!powerCostDefaults[targetSource]) powerCostDefaults[targetSource] = {};
-        powerCostDefaults[targetSource][mat] = powerCost;
-      }
-    });
-  });
-
-  console.log('[data load] loaded material average defaults:', avgDefaults);
-  state.materialAvgDefaults = avgDefaults;
-  state.materialRolaCostDefaults = rolaCostDefaults;
-  state.materialPowerCostDefaults = powerCostDefaults;
+  Object.assign(state, buildMaterialDefaults(state.resource || {}));
 }
-
 
 export function getMaterialSourceConfig() {
   const avgDefaults =
@@ -343,10 +255,6 @@ export function getMaterialSourceConfig() {
 }
 
 
-export function getCumulative(costTable, level) {
-  return getCumulativeFromTable(costTable, level);
-}
-
 export function getCharacterCumulativeExp(level) {
   return getCharacterCumulativeExpFromTable(state.cumulativeCostData.character, level);
 }
@@ -362,8 +270,6 @@ export function convertPrimordialStar(score) {
 function readNumberInput(id) {
   const node = document.getElementById(id);
   if (!node) return 0;
-
-  if (node.type === 'checkbox') return node.checked ? 1 : 0;
 
   const value = Number(node.value);
   return Number.isFinite(value) ? value : 0;
@@ -418,13 +324,7 @@ export function computeAll(containers) {
   const experienceTarget = document.getElementById('character-exp-target');
   if (experienceTarget) validateTargetInput(experienceTarget);
   if (!validateTargetInputs()) {
-    document.querySelectorAll('[data-target-score-for], #target-char-reachable-level').forEach((node) => {
-      node.textContent = '--';
-    });
-    for (const id of ['target-primordial_star', 'primordial-star-current-season', 'primordial-star-total']) {
-      const field = document.getElementById(id);
-      if (field) field.value = '';
-    }
+    clearTargetSummary(document);
     return { error: t('invalid_target_level', { max: TARGET_LEVEL_LIMIT }) };
   }
   const targetValues = {};
@@ -504,34 +404,7 @@ export function computeAll(containers) {
     }
   );
 
-  const reachableEl = document.getElementById('target-char-reachable-level');
-  if (reachableEl) {
-    const value = state.cumulativeCostData.character?.length && result.derived?.reachableLevel > 0 ? result.derived.reachableLevel : '--';
-    reachableEl.textContent = t('reachable_label', { value });
-  }
-
-  const scoreBreakdown = calculateSeasonScoreBreakdown(targets, state.seasonScore, state.seasonId);
-  document.querySelectorAll('[data-target-score-for]').forEach((element) => {
-    const key = element.dataset.targetScoreFor || '';
-    let score = 0;
-    if (key.startsWith('equipment_')) score = scoreBreakdown.equipment[key] || 0;
-    else if (key.startsWith('skill_')) score = scoreBreakdown.skills[key] || 0;
-    else if (key.startsWith('pet')) score = scoreBreakdown.pets[key] || 0;
-    else if (key.startsWith('relic_')) score = scoreBreakdown.relics[key] || 0;
-    else if (key.startsWith('relic-element-')) {
-      const index = Number(key.replace('relic-element-', ''));
-      score = [0, 1, 2, 3].reduce((sum, offset) => sum + (scoreBreakdown.relics[`relic_${(index - 1) * 4 + offset + 1}`] || 0), 0);
-    }
-    element.textContent = t('target_individual_score', { score });
-  });
-  const primordialStarInput = document.getElementById('target-primordial_star');
-  if (primordialStarInput) primordialStarInput.value = result.derived?.primordialStar || 0;
-
-  const currentSeasonPrimordialStarInput = document.getElementById('primordial-star-current-season');
-  if (currentSeasonPrimordialStarInput) currentSeasonPrimordialStarInput.value = result.derived?.primordialStar || 0;
-
-  const totalPrimordialStarInput = document.getElementById('primordial-star-total');
-  if (totalPrimordialStarInput) totalPrimordialStarInput.value = result.derived?.primordialStarTotal || 0;
+  updateTargetSummary(document, targets, result, state);
 
   return result;
 }
@@ -569,81 +442,4 @@ export function computeEtaToTargetLevel(currentLevel, ownedExp, bedExpHourly, ta
     speedupState: getSpeedupState(),
     speedupHoursPerUse: SPEEDUP_HOURS_PER_USE,
   });
-}
-
-function calculatorFields(tool) {
-  const panelId = {
-    primordial: 'calculator-page-content',
-    equipment: 'fragment-calculator-panel',
-    gift: 'gift-calculator-panel',
-  }[tool];
-  const panel = panelId && document.getElementById(panelId);
-  const fields = panel ? [...panel.querySelectorAll(
-    'input[type=number], input[type=text], input[type=datetime-local], input[type=checkbox], select'
-  )] : [];
-  if (tool === 'equipment' || tool === 'job') {
-    const job = document.getElementById('job-select');
-    if (job) fields.push(job);
-  }
-  // The time controls and shared player, server and season have dedicated writers.
-  return fields.filter(({ id }) => id && !id.startsWith('target-time-'));
-}
-
-export function saveAllInputs(tool = 'primordial') {
-  const data = readCalculatorData();
-  for (const input of calculatorFields(tool)) {
-    if (input.tagName === 'SELECT' && (!input.options.length || input.disabled)) continue;
-    // An unvisited hidden layout has no snapshot. A saved blank is intentional.
-    if (input.dataset?.targetLevel && input.value === '' && input.closest('.hidden')
-      && !Object.hasOwn(data, input.id)) continue;
-    data[input.id] = input.type === 'checkbox' ? input.checked : input.value;
-  }
-  return writeCalculatorData(data);
-}
-
-export function loadAllInputs(excludeKeys = [], tool = 'primordial') {
-  const data = readCalculatorData();
-  let migrated = false;
-  if (tool === 'primordial' && data['relic-ui-mode'] === 'legacy') {
-    const relicCounts = Object.entries(data)
-      .map(([id, value]) => {
-        const match = id.match(/^relic-level-(\d+)$/);
-        return match ? { level: Number(match[1]), count: Math.max(0, parseInt(value, 10) || 0) } : null;
-      })
-      .filter((entry) => entry && entry.count > 0)
-      .sort((a, b) => a.level - b.level);
-    const totalCount = relicCounts.reduce((sum, entry) => sum + entry.count, 0);
-    const equivalent = totalCount === 20 && relicCounts.length <= 2
-      && (relicCounts.length < 2 || relicCounts[1].level === relicCounts[0].level + 1);
-    if (equivalent && relicCounts.length > 0) {
-      data['relic-completed-level'] = String(relicCounts[0].level);
-      data['relic-next-progress'] = String(relicCounts.length === 2 ? relicCounts[1].count : 0);
-      migrated = true;
-    } else if (relicCounts.length > 0) {
-      data['relic-legacy-backup'] = Object.fromEntries(relicCounts.map(({ level, count }) => [level, count]));
-      data['relic-migration-needs-reentry'] = 'true';
-      data['relic-completed-level'] = '';
-      data['relic-next-progress'] = '';
-    }
-    data['relic-ui-mode'] = 'compact';
-    migrated = true;
-  }
-  for (const input of calculatorFields(tool)) {
-    const { id } = input;
-    if (!Object.hasOwn(data, id) || excludeKeys.includes(id)) continue;
-    if (input.type === 'checkbox') input.checked = !!data[id];
-    else input.value = data[id];
-  }
-  if (tool === 'primordial' && data['relic-migration-needs-reentry'] === 'true') {
-    const card = document.getElementById('relic-card');
-    if (card && !card.querySelector('[data-relic-migration-notice]')) {
-      const notice = document.createElement('p');
-      notice.dataset.relicMigrationNotice = 'true';
-      notice.dataset.i18n = 'relic_saved_distribution_needs_reentry';
-      notice.className = 'text-sm text-amber-700 mt-3';
-      notice.textContent = t('relic_saved_distribution_needs_reentry');
-      card.appendChild(notice);
-    }
-  }
-  if (migrated) writeCalculatorData(data);
 }

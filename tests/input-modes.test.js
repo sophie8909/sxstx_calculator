@@ -22,7 +22,6 @@ test('equipment, skill, and pet inputs expose compact resonance and detailed mod
   assert.match(controller, /\$\{category\}-current-layout-mode/);
   assert.match(controller, /\$\{category\}-resonance-current/);
   assert.match(controller, /minimumFilledValue\(layout\.detailedInputs\.map/);
-  assert.match(controller, /mirrorCompactCurrentLevelInput\(t\)/);
   assert.match(controller, /syncSavedCompactCurrentLevels\(\)/);
 });
 

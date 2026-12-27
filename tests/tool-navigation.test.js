@@ -1,12 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import vm from 'node:vm';
-import { normalizeTool } from '../src/app/router.js';
-
-const source = await readFile(new URL('../src/ui/controller.js', import.meta.url), 'utf8');
-const navigation = source.slice(source.indexOf('function bindTargetTimeFormToggle'),
-  source.indexOf('function updateTargetTimeFormDefaults'));
+import { bindToolNavigation } from '../src/app/toolNavigation.js';
 
 function fixture(query = '') {
   const win = new EventTarget();
@@ -42,19 +36,22 @@ function fixture(query = '') {
   };
   win.setTimeout = (fn) => { win.timeout = fn; };
   win.clearTimeout = () => {};
-  const buttons = ['gift', 'primordial', 'target-time-form', 'fragment'].map((page) =>
+  const buttons = ['gift', 'primordial', 'target-time-form', 'fragment', 'world-rally'].map((page) =>
     Object.assign(new EventTarget(), { dataset: { page }, setAttribute() {} }));
   const document = {
     body: {}, querySelectorAll: () => buttons,
     getElementById: () => ({ classList: { toggle() {} } }),
   };
-  vm.runInNewContext(navigation + '\nbindTargetTimeFormToggle();', {
-    window: win, document, normalizeTool, URL, URLSearchParams, CustomEvent,
-    controllerEvents: new AbortController(), globalStore: { update() {} },
-    localStorage: { setItem() {} }, ACTIVE_PAGE_STORAGE_KEY: 'page',
+  const rally = [];
+  win.localStorage = { setItem(key, value) { win.saved = [key, value]; } };
+  const bind = (signal) => bindToolNavigation({
+    window: win, document, signal, globalStore: { update() {} },
+    renderWorldRallyFromGlobalState: () => rally.push(true),
   });
+  const events = new AbortController();
+  bind(events.signal);
   return {
-    win, entries, views, changes,
+    win, entries, views, changes, rally, events, bind,
     click: (page) => buttons.find((button) => button.dataset.page === page).dispatchEvent(new Event('click')),
     go(offset) {
       const entry = entries[index += offset];
@@ -120,4 +117,14 @@ test('aliases, prefilled missing levels and contribution section survive navigat
   assert.equal(win.location.searchParams.get('section'), 'upgrades');
   assert.equal(win.location.hash, '#anchor');
   assert.equal(win.location.searchParams.get('lang'), 'en');
+});
+
+test('replacing navigation disposes old history and rally listeners', () => {
+  const { events, bind, click, rally, changes, win } = fixture();
+  events.abort();
+  bind(new AbortController().signal);
+  click('world-rally');
+  assert.deepEqual(rally, [true]);
+  assert.deepEqual(win.saved, ['sxstxCalculatorActivePage', 'world-rally']);
+  assert.deepEqual(changes.map(({ tool }) => tool), ['primordial', 'primordial', 'world-rally']);
 });

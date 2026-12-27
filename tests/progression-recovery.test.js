@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import vm from 'node:vm';
+import { clearGiftRows, renderGiftCalculator, updateGiftCalculatorResult } from '../src/features/gift/calculator.js';
+import { bindToolNavigation } from '../src/app/toolNavigation.js';
+import { createSeasonSelector } from '../src/ui/seasonSelector.js';
 import { loadSeasonOptions, seasonOptions } from '../src/services/seasons.js';
 import { loadSheet, loadSheetRows } from '../src/services/dataService.js';
 import * as adapter from '../src/features/progression/legacyAdapter.js';
@@ -11,8 +12,6 @@ import { getCostDelta, findMissingUpgradeLevel } from '../src/core/upgradeCost.j
 import { calculateUpgradeResults, expCalculation } from '../src/core/calculator.js';
 import { normalizeTargetValues } from '../src/core/targetLayouts.js';
 import { TARGET_LEVEL_LIMIT } from '../src/core/targetLevels.js';
-
-const controller = await readFile(new URL('../src/ui/controller.js', import.meta.url), 'utf8');
 
 function mockSheets(t, intercept) {
   const previous = globalThis.localStorage;
@@ -166,24 +165,20 @@ test('cold season failure keeps navigation live and repeated retries bind the se
   let tool;
   let attempts = 0;
   let restored = 0;
-  const context = vm.createContext({
+  const context = {
     state: {}, document: { getElementById: (id) => fields.get(id), createElement: make, querySelectorAll: () => [nav] },
     window: { ...make(), location: new URL('https://example.test/'), history: { replaceState() {}, pushState() {} },
       dispatchEvent() {}, scrollTo() {}, scrollY: 0 },
-    URL, URLSearchParams, CustomEvent, controllerEvents: new AbortController(), normalizeTool: () => 'primordial',
+    signal: new AbortController().signal,
     globalStore: { update(change) { if (change.activeTool) tool = change.activeTool; } },
-    readSavedSeason: () => undefined,
-    ACTIVE_PAGE_STORAGE_KEY: 'tool', readCalculatorData: () => ({}), localStorage: { getItem: () => '{}', setItem() {} },
-    t: (key) => key, renderWorldRallyFromGlobalState() {}, flushInputUpdates() {},
+    readCalculatorData: () => ({}), renderWorldRallyFromGlobalState() {}, flushInputUpdates() {},
     async loadSeasonOptions() { if (++attempts < 3) throw Error('offline'); },
     seasonOptions: [{ id: 's3' }], fillSeasonSelect() {}, initGlobalContext() {},
     initializeActiveFeature() { restored++; },
-  });
-  const part = (from, to) => controller.slice(controller.indexOf(from), controller.indexOf(to));
-  vm.runInContext(part('async function restoreSeasonOptions', 'function refreshSeasonSelectorLabels')
-    + part('function bindTargetTimeFormToggle', 'function updateTargetTimeFormDefaults'), context);
-  context.bindTargetTimeFormToggle();
-  await context.restoreSeasonOptions({}, {});
+  };
+  bindToolNavigation(context);
+  const restoreSeasonOptions = createSeasonSelector(context);
+  await restoreSeasonOptions({}, {});
   listeners.navclick[0]();
   assert.equal(tool, 'world-rally');
   assert.equal(fields.get('season-select').disabled, true);
@@ -219,4 +214,36 @@ test('a delayed S2 resource failure after cost loading cannot add a warning to S
   assert.deepEqual(adapter.state.missingFiles, []);
   assert.equal(adapter.state.resource.dungeon.sand.season, 's3');
   assert.deepEqual(Object.keys(adapter.state.seasonScore), ['s3']);
+});
+
+test('gift snapshots restore dynamic budgets and update shared summary variants and purchase rows', async (t) => {
+  const originalDocument = globalThis.document;
+  const seasons = [...seasonOptions];
+  t.after(() => {
+    globalThis.document = originalDocument;
+    seasonOptions.splice(0, seasonOptions.length, ...seasons);
+    clearGiftRows();
+  });
+  const fields = Object.fromEntries([
+    'gift-current-level', 'gift-target-level', 'gift-recipient-type', 'gift-category', 'gift-current-favor',
+    'gift-kingdom-coins', 'gift-owned-gifts', 'gift-calculator-result', 'gift-purchase-table',
+    'gift-comparison-table', 'gift-coins-s2', 'gift-owned-0',
+  ].map((id) => [id, { id, value: '', options: [] }]));
+  globalThis.document = { getElementById: (id) => fields[id] };
+  const calls = mockSheets(t, (key) => {
+    if (key === 'seasonScore') return new Response('season,國度名稱\ns2,Example');
+    if (key === 'gifts') return new Response('level,所需好感,禮物品質,好感,價格,Example\n1,150,Blue,100,30,日用品');
+    throw Error('Unexpected sheet ' + key);
+  });
+  await renderGiftCalculator({ 'gift-coins-s2': '30', 'gift-owned-0': '1' });
+  assert.deepEqual(calls.sort(), ['gifts', 'seasonScore']);
+  const summary = fields['gift-calculator-result'];
+  assert.equal(summary.innerHTML.match(/summary-metric--success/g)?.length, 2);
+  assert.match(summary.innerHTML, /summary-metric--overflow/);
+  assert.match(fields['gift-purchase-table'].innerHTML, /Example/);
+  fields['gift-coins-s2'].value = '0';
+  updateGiftCalculatorResult();
+  assert.match(summary.innerHTML, /summary-metric--shortage/);
+  assert.match(summary.innerHTML, /summary-metric--unavailable/);
+  assert.doesNotMatch(fields['gift-purchase-table'].innerHTML, /Example/);
 });

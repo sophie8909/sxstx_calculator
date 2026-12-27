@@ -60,15 +60,11 @@ test('narrow Primordial panels stack controls and tablet results span both colum
 });
 
 test('Gift results use shared semantic fantasy summary metrics', async () => {
-  const [controller, shared, components, gift, tokens, themes] = await Promise.all([
-    read('src/ui/controller.js'), read('src/shared/components.js'), read('src/styles/components.css'),
+  const [giftCalculator, shared, components, gift, tokens, themes] = await Promise.all([
+    read('src/features/gift/calculator.js'), read('src/shared/components.js'), read('src/styles/components.css'),
     read('src/styles/features/gift.css'), read('src/styles/tokens.css'), read('src/styles/themes.css'),
   ]);
-  assert.match(controller, /import \{ setReadOnlyField, summaryMetric \}/);
-  assert.match(controller, /summaryMetric\(\{/);
-  assert.match(controller, /variant: missingFavor > 0 \? 'shortage' : 'success'/);
-  assert.match(controller, /variant: 'overflow'/);
-  assert.match(controller, /variant: summaryPlan\.reachable \? 'success' : 'unavailable'/);
+  assert.match(giftCalculator, /import \{ summaryMetric \}/);
   assert.match(shared, /summary-metric--\$\{safeVariant\}/);
   assert.match(components, /\.summary-metric--shortage/);
   assert.match(components, /\.summary-metric--overflow/);

@@ -21,7 +21,6 @@ test('World Rally reuses the only global player and season controls', async () =
 test('World Rally renders on activation and attaches one reactive listener per global control', async () => {
   const controller = await readFile(new URL('../src/ui/controller.js', import.meta.url), 'utf8');
 
-  assert.match(controller, /if \(targetPage === 'world-rally'\) renderWorldRallyFromGlobalState\(\)/);
   assert.match(controller, /document\.getElementById\('player-code-input'\)/);
   assert.match(controller, /document\.getElementById\('season-select'\)/);
   assert.equal(count(controller, /window\.addEventListener\('sxstx:global-context-change', renderWhenActive\)/g), 1);

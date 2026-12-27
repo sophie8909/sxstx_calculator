@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import vm from 'node:vm';
-
+import { createFeatureLifecycle } from '../src/app/featureLifecycle.js';
+import { createRecalculate } from '../src/ui/resultSync.js';
+import { createEquipmentLoader, createProgressionLoader } from '../src/ui/featureLoaders.js';
+import { createFragmentControls } from '../src/ui/fragmentControls.js';
 import { bindSnapshots } from './snapshot-fixture.js';
-const controller = await readFile(new URL('../src/ui/controller.js', import.meta.url), 'utf8');
-const initializer = controller.slice(controller.indexOf('let activeFeatureGeneration ='), controller.indexOf('async function handleSeasonChange'));
-const recalculate = controller.slice(controller.indexOf('function triggerRecalculate('), controller.indexOf('function setGlobalDataStatus'));
 
 function fixture(saved, tool = 'primordial') {
   let storage = JSON.stringify(saved);
@@ -16,8 +14,8 @@ function fixture(saved, tool = 'primordial') {
     fields.set(id, input);
     return input;
   };
-  const context = vm.createContext({
-    STORAGE_KEY: 'calculator', CustomEvent, window: new EventTarget(),
+  const context = {
+    window: new EventTarget(),
     localStorage: { getItem: () => storage, setItem: (_, value) => { storage = value; } },
     document: {
       getElementById(id) {
@@ -32,22 +30,33 @@ function fixture(saved, tool = 'primordial') {
     globalStore: { getState: () => ({ activeTool: tool }) },
     state: { seasonId: 's2', loadedSeason: 's2', missingFiles: [] },
     flushInputUpdates() {}, isAppLoading: false,
-    hasCompletedInitialLoad: false,
-    setFeatureLoading() {}, setGlobalDataStatus() {}, t: (key) => key,
+    setFeatureLoading() {}, setGlobalDataStatus() {},
     loadDataForSeason: async () => {}, preprocessCostData() {}, bindTooltipLayers() {},
     renderAll: () => field('character-level'),
     initEquipmentSeasonScore: async () => {}, renderPrimordialRecommendations: async () => {},
     loadMaterialAvgDefaults: async () => {},
     renderMaterialSource: () => field('material-source-store-stone-daily', '0'),
-    syncSavedCompactCurrentLevels() {}, restoreDungeonAutoTargetLevel() {}, updateRelicTotal() {},
-    updateDaysRemainingFromTarget() {}, updateAllMaterialSources() {},
+    syncDerivedFields() {},
     initFragmentCalculator: async () => {}, initDungeonFragmentYield: async () => {},
     updateFragmentFeeRates() {}, updateFragmentCalculator() {},
     refreshBedProgressSummary() {}, computeAll: () => ({}), renderResults() {},
-    renderFeatureUnavailable: (_tool, error) => { throw error; }, console,
-  });
+    renderFeatureUnavailable: (_tool, error) => { throw error; },
+  };
   bindSnapshots(context);
-  vm.runInContext(recalculate + '\n' + initializer, context);
+  context.triggerRecalculate = createRecalculate({
+    ...context, isLoading: () => context.isAppLoading,
+    computeAll: (...args) => context.computeAll(...args),
+    renderResults: (...args) => context.renderResults(...args),
+  });
+  const features = createFeatureLifecycle({
+    ...context,
+    setGlobalDataStatus: (...args) => context.setGlobalDataStatus(...args),
+    loaders: {
+      primordial: (request) => createProgressionLoader(context)(request),
+      equipment: (request) => createEquipmentLoader(context)(request),
+    },
+  });
+  context.initializeActiveFeature = features.initializeActiveFeature;
   return { context, fields, field, saved: () => JSON.parse(storage) };
 }
 
@@ -128,15 +137,11 @@ test('dynamic fragment fees restore after options mount and late seasons do not 
     'fragment-fee-rate': { value: '' },
     'fragment-discount-fee': { checked: true },
   };
-  const context = vm.createContext({
+  const context = createFragmentControls({
     document: { getElementById: (id) => fields[id], querySelectorAll: () => [] },
     fetchFragmentRows: async () => [], filterRowsForCurrentAndPreviousFinal: (rows) => rows,
-    updateFragmentCalculator() {}, t: (key) => key,
+    updateFragmentCalculator() {},
   });
-  const part = (from, to) => controller.slice(controller.indexOf(from), controller.indexOf(to));
-  vm.runInContext(part('const FRAGMENT_FEE_RATES', 'const FRAGMENT_GROUP_SIZE')
-    + part('function updateFragmentFeeRates', 'function updateFragmentCalculator')
-    + part('async function initFragmentCalculator', 'async function initDungeonFragmentYield'), context);
   await context.initFragmentCalculator({ 'fragment-fee-rate': '40' });
   assert.equal(fields['fragment-fee-rate'].value, '40');
   await context.initFragmentCalculator({ 'fragment-fee-rate': '12' }, () => false);
@@ -181,4 +186,16 @@ test('cost-only retry retains edits made while waiting and does not remount the 
   pending.resolve();
   await result;
   assert.equal(f.saved()['target-character'], '100');
+});
+
+test('a season mismatch saves edits without computing or publishing stale results', () => {
+  const { context, field, saved } = fixture({});
+  field('character-level', '88');
+  context.state.seasonId = 's3';
+  context.computeAll = () => assert.fail('computed from the previous season');
+  let published = 0;
+  context.window.addEventListener('sxstx:results', () => published++);
+  context.triggerRecalculate({});
+  assert.equal(saved()['character-level'], '88');
+  assert.equal(published, 0);
 });

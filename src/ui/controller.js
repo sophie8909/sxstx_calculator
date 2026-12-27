@@ -1,6 +1,18 @@
-import { parseGiftSheet } from '../features/gift/sheet.js';
+import { renderGiftCalculator, updateGiftCalculatorResult } from '../features/gift/calculator.js';
+import { escapeHtml, parseNumberValue, formatLocalizedNumber } from '../shared/format.js';
+import { createApplicationLifecycle, bindRuntimeEvents } from '../app/applicationLifecycle.js';
+import { createFeatureLifecycle } from '../app/featureLifecycle.js';
+import { bindToolNavigation } from '../app/toolNavigation.js';
+import { bindCalculatorInputs, bindCalculatorClicks, createInputQueue } from './calculatorInputs.js';
+import { createTargetActions } from './targetActions.js';
+import { createRecalculate } from './resultSync.js';
+import { createFeatureStatus } from './featureStatus.js';
+import { createProgressionLoader, createEquipmentLoader, createToolLoaders } from './featureLoaders.js';
+import { createSeasonSelector } from './seasonSelector.js';
+import { bindLocalPreferences } from './localPreferences.js';
+import { createFragmentControls } from './fragmentControls.js';
+import { bindDataCacheHandlers } from './cacheEvents.js';
 import { loadSeasonOptions, fillSeasonSelect } from '../services/seasons.js';
-// controller.js
 
 import {
   state,
@@ -31,7 +43,6 @@ import {
   renderLevelupTimeText,
   renderTargetEtaText,
   renderMaterialSource,
-  renderTargetLevels,
 } from './view.js';
 import { applyStaticTranslations, getCurrentLanguage, initLanguage, t } from '../i18n-inline.js';
 import { findMissingUpgradeLevel } from '../core/upgradeCost.js';
@@ -41,30 +52,14 @@ import {
   parseExperienceInput,
 } from '../core/experience.js';
 import { loadRallyRules, loadServers, loadSheetRows } from '../services/dataService.js';
-import { getSheetDefinition } from '../services/sheetRegistry.js';
-import { CACHE_FALLBACK_EVENT, CACHE_UPDATED_EVENT } from '../services/dataCache.js';
-import {
-  clearCalculatorData, hasStorageFailures, readCalculatorData, readSavedSeason, watchStorageFailures, writeCalculatorData,
-} from '../services/storageService.js';
-import { setReadOnlyField, summaryMetric } from '../shared/components.js';
-import { validateTargetInputs } from './targetValidation.js';
+import { readCalculatorData, writeCalculatorData } from '../services/storageService.js';
+import { setReadOnlyField } from '../shared/components.js';
 import { isValidTargetLevel } from '../core/targetLevels.js';
-import { convertTargetLayout, convertRelicLayout, minimumFilledValue } from '../core/targetLayouts.js';
-import {
-  buildPlayerNumber,
-  deriveServerContext,
-  extractPlayerSuffix,
-  findServerById,
-  normalizePlayerNumber,
-  parsePlayerNumber,
-  resolvePlayerContext,
-} from '../core/serverWorlds.js';
+import { minimumFilledValue } from '../core/targetLayouts.js';
+import { createPlayerContext } from './playerContext.js';
 import { createWorldRallyViewModel } from '../features/world-rally/model.js';
-import { normalizeTool, readToolFromLocation } from '../app/router.js';
-import { renderBootstrapError, runShellBootstrap } from '../app/bootstrap.js';
+import { readToolFromLocation } from '../app/router.js';
 import { createGlobalStore } from '../app/store.js';
-import { UPGRADE_REPORTS_UPDATED_EVENT } from '../features/contribution/upgrade-schema.js';
-import { mountLocalRecordControls } from '../features/local-records/controls.js';
 
 export const globalStore = createGlobalStore();
 
@@ -81,9 +76,6 @@ const mergePriority = {
   merge_8: 8,
   merge_16: 16,
 };
-let isAppLoading = true;
-let hasCompletedInitialLoad = false;
-
 const SEASON_START_CATEGORY = '【賽季開始】';
 const SEASON_END_CATEGORY = '【賽季結束】';
 const SEASON_CATEGORY = '【賽季】';
@@ -97,10 +89,6 @@ const PRIMORDIAL_RECOMMENDATION_TIERS = [
   ['heavy', 'recommendation_heavy'],
   ['super', 'recommendation_super'],
 ];
-const FRAGMENT_FEE_RATES = {
-  normal: [10, 20, 30, 50, 70],
-  discount: [5, 12, 20, 40, 60],
-};
 const FRAGMENT_GROUP_SIZE = 10;
 const FRAGMENT_DECOMPOSE_STONES = {
   miracle: 2,
@@ -167,14 +155,11 @@ const TARGET_RECOMMENDATION_FIELDS = {
 const CURRENT_LEVEL_CATEGORIES = ['equipment', 'skill', 'pet'];
 let fragmentRowsCache = null;
 let dungeonFragmentYieldRowsCache = null;
-let giftRowsCache = null;
-let giftKingdoms = [];
 let serverRowsCache = null;
 let equipmentSeasonScoreRows = [];
 let equipmentRatingThresholds = {};
 let equipmentSeasonScoreDataPromise = null;
 let renderWorldRallyFromGlobalState = () => {};
-const ACTIVE_PAGE_STORAGE_KEY = 'sxstxCalculatorActivePage';
 
 const liveOwnedExpState = {
   signature: '',
@@ -586,15 +571,6 @@ function getCsvValue(row, headers, names) {
   return '';
 }
 
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 function getDifficultyLabel(difficulty) {
   const key = {
     '普通': 'difficulty_normal',
@@ -656,13 +632,6 @@ async function fetchDungeonPowerRows() {
     console.warn('[dungeon power] fetch failed', err);
     return [];
   }
-}
-
-function parseNumberValue(value) {
-  const raw = String(value ?? '').replace(/,/g, '').trim();
-  if (!raw) return 0;
-  const number = Number(raw);
-  return Number.isFinite(number) ? number : 0;
 }
 
 function makeFragmentKey(row, fragmentName, stoneAmount, fragmentHeader) {
@@ -923,47 +892,6 @@ async function fetchDungeonFragmentYieldRows() {
   return dungeonFragmentYieldRowsCache;
 }
 
-function getGiftLevelRows(rows, recipientType = 'partner') {
-  const favorKey = recipientType === 'star_god' ? 'star_god_required_favor' : 'partner_required_favor';
-  return rows
-    .map((row) => ({
-      level: parseNumberValue(row.level),
-      requiredFavor: parseNumberValue(row[favorKey]),
-    }))
-    .filter((row) => Number.isFinite(row.level) && row.level > 0 && row.requiredFavor > 0)
-    .sort((a, b) => a.level - b.level);
-}
-
-function getGiftQualityRows(rows) {
-  return rows
-    .map((row) => ({
-      quality: String(row.quality || '').trim(),
-      favor: parseNumberValue(row.favor),
-      price: parseNumberValue(row.price),
-      categories: row.categories || {},
-    }))
-    .filter((row) => row.quality && row.favor > 0)
-    .sort((a, b) => a.price - b.price || a.favor - b.favor || a.quality.localeCompare(b.quality));
-}
-
-async function fetchGiftCalculatorRows() {
-  try {
-    const [seasons, rows] = await Promise.all([
-      loadSeasonOptions(),
-      loadSheetRows('gifts'),
-    ]);
-    const parsed = parseGiftSheet(rows, seasons);
-    giftKingdoms = parsed.kingdoms;
-    giftRowsCache = parsed.rows;
-  } catch (err) {
-    console.warn('[gift calculator] fetch failed', err);
-    giftRowsCache = null;
-    throw err;
-  }
-
-  return giftRowsCache;
-}
-
 async function fetchPrimordialRecommendationRows() {
   try {
     const rows = await loadSheetRows('primordialRecommendations');
@@ -1024,9 +952,9 @@ async function renderPrimordialRecommendations(isCurrent = () => true) {
 async function applyTargetRecommendation(type) {
   if (!type || type === 'custom') return;
 
-  const generation = activeFeatureGeneration;
+  const isCurrent = features.captureCurrent();
   const rows = await fetchPrimordialRecommendationRows();
-  if (generation !== activeFeatureGeneration) return;
+  if (!isCurrent()) return;
   if (document.getElementById('target-recommendation-type')?.value !== type) return;
   const recommendation = getRecommendationForCurrentSeason(rows, type);
   if (!recommendation) return;
@@ -1036,11 +964,6 @@ async function applyTargetRecommendation(type) {
     const value = recommendation[field];
     if (input && value !== '') input.value = value;
   });
-}
-
-async function applySelectedTargetRecommendationIfNeeded() {
-  const type = document.getElementById('target-recommendation-type')?.value || 'custom';
-  if (type !== 'custom') await applyTargetRecommendation(type);
 }
 
 function findDungeonPowerRow(preset, rows, seasonId) {
@@ -1224,21 +1147,6 @@ function refreshBedProgressSummary() {
   };
 }
 
-function triggerRecalculate(containers) {
-  if (isAppLoading) return;
-  if (state.seasonUnavailable || state.loadedSeason !== state.seasonId) {
-    saveAllInputs();
-    return;
-  }
-  refreshBedProgressSummary();
-  const payload = computeAll(containers);
-  renderResults(containers, payload, state.missingFiles, { cacheFallback: state.cacheFallback });
-  window.dispatchEvent(new CustomEvent('sxstx:results', {
-    detail: state.missingFiles.length || state.cacheFallback ? null : payload,
-  }));
-  saveAllInputs();
-}
-
 function setGlobalDataStatus(status, message) {
   const element = document.getElementById('global-data-status');
   if (!element) return;
@@ -1251,60 +1159,6 @@ function setGlobalDataStatus(status, message) {
   element.textContent = t(statusKeys[status] || 'data_status_loading');
   globalStore.update({ dataStatus: status });
 }
-
-function bindDataCacheHandlers(containers) {
-  window.addEventListener(CACHE_FALLBACK_EVENT, (event) => {
-    if (event.detail?.isCurrent?.() === false) return;
-    state.cacheFallback = true;
-    const sheet = event.detail?.sheet || 'Google data';
-    if (state.seasonUnavailable || state.missingFiles.length) return;
-    setGlobalDataStatus('stale', `${sheet} refresh failed; showing cached data.`);
-    if (containers?.results && globalStore.getState().activeTool === 'primordial') triggerRecalculate(containers);
-  }, { signal: controllerEvents.signal });
-
-  window.addEventListener(CACHE_UPDATED_EVENT, async (event) => {
-    if (event.detail?.isCurrent?.() === false) return;
-    if (Number(event.detail?.gid) === getSheetDefinition('seasonScore').gid) {
-      try {
-        await loadSeasonOptions();
-        const select = document.getElementById('season-select');
-        fillSeasonSelect(select);
-        if (select?.value && select.value !== state.seasonId) {
-          select.dispatchEvent(new Event('change'));
-        }
-      } catch (error) {
-        setGlobalDataStatus('error', error.message);
-        return;
-      }
-    }
-    if (globalStore.getState().activeTool === 'gift' && giftRowsCache && (
-      Number(event.detail?.gid) === getSheetDefinition('seasonScore').gid ||
-      Number(event.detail?.gid) === getSheetDefinition('gifts').gid
-    )) {
-      saveAllInputs('gift');
-      giftRowsCache = null;
-      try {
-        await renderGiftCalculator(readCalculatorData());
-      } catch (error) {
-        setGlobalDataStatus('error', error.message);
-        return;
-      }
-    }
-    const sheet = event.detail?.sheet || 'Google data';
-    if (!state.seasonUnavailable && !state.missingFiles.length) setGlobalDataStatus('ready', sheet + ' refreshed.');
-    const serverGids = new Set([
-      getSheetDefinition('servers').gid,
-      getSheetDefinition('serverSubmissions').gid,
-    ]);
-    if (serverGids.has(Number(event.detail?.gid))) {
-      const saved = readCalculatorData();
-      void initGlobalContext(containers, saved).catch((error) => {
-        console.error('[server data refresh]', error);
-      });
-    }
-  }, { signal: controllerEvents.signal });
-}
-
 
 function getMaterialInput(source, material, role) {
   const el = document.querySelector(
@@ -1379,12 +1233,6 @@ function openExpRequiredFormInterface(event) {
   window.dispatchEvent(new CustomEvent('sxstx:open-upgrade-reports', {
     detail: getExpRequiredFormDefaults(),
   }));
-}
-
-function setupAutoUpdate() {
-  setInterval(() => {
-    refreshBedProgressSummary();
-  }, 1000);
 }
 
 async function fetchServerRows() {
@@ -1465,83 +1313,6 @@ async function fetchTimePresetsFromSheet() {
   }
 }
 
-async function restoreSeasonOptions(containers, saved) {
-  const select = document.getElementById('season-select');
-  try {
-    await loadSeasonOptions({ refresh: Boolean(state.seasonUnavailable) });
-  } catch {
-    state.seasonUnavailable = true;
-    select.disabled = true;
-    let notice = document.getElementById('season-load-error');
-    if (!notice) {
-      notice = document.createElement('div');
-      notice.id = 'season-load-error';
-      notice.className = 'notice-panel notice-panel--warning';
-      notice.setAttribute('role', 'alert');
-      const context = document.getElementById('context-fields');
-      (context || select).after(notice);
-    }
-    const retry = document.createElement('button');
-    retry.type = 'button';
-    retry.className = 'data-retry-button';
-    retry.textContent = t('data_status_retry');
-    const message = document.createElement('span');
-    message.dataset.i18n = 'season_load_failed';
-    message.textContent = t('season_load_failed');
-    retry.dataset.i18n = 'data_status_retry';
-    notice.replaceChildren(message, retry);
-    retry.addEventListener('click', async () => {
-      retry.disabled = true;
-      flushInputUpdates();
-      const latest = readCalculatorData();
-      if (!await restoreSeasonOptions(containers, latest)) return;
-      globalStore.update({ seasonId: state.seasonId });
-      try {
-        await initGlobalContext(containers, latest);
-      } catch (error) {
-        console.warn('[global context]', error);
-      }
-      initializeActiveFeature(containers, latest);
-    }, { once: true, signal: controllerEvents.signal });
-    return false;
-  }
-  document.getElementById('season-load-error')?.remove();
-  state.seasonUnavailable = false;
-  select.disabled = false;
-  initSeasonSelector(containers, saved);
-  return true;
-}
-
-function initSeasonSelector(containers, saved = null) {
-  const seasonSelector = document.getElementById('season-select');
-  if (!seasonSelector) return;
-
-  fillSeasonSelect(seasonSelector);
-
-  const data = saved ?? readCalculatorData();
-  const savedSeason = data['season-select'] ?? data.seasonId ?? data.season ?? readSavedSeason();
-  const defaultId = seasonOptions[0].id;
-
-  if (savedSeason && seasonOptions.some((s) => s.id === savedSeason)) {
-    seasonSelector.value = savedSeason;
-    state.seasonId = savedSeason;
-  } else {
-    seasonSelector.value = defaultId;
-    state.seasonId = defaultId;
-  }
-
-  seasonSelector.addEventListener('change', async () => {
-    state.seasonId = seasonSelector.value;
-    globalStore.update({ seasonId: state.seasonId });
-
-    const latest = readCalculatorData();
-    latest['season-select'] = state.seasonId;
-    writeCalculatorData(latest);
-
-    await handleSeasonChange(containers);
-  }, { signal: controllerEvents.signal });
-}
-
 function refreshSeasonSelectorLabels() {
   const seasonSelector = document.getElementById('season-select');
   if (!seasonSelector) return;
@@ -1616,152 +1387,6 @@ function bindTooltipLayers() {
     tooltip.addEventListener('focusin', show);
     tooltip.addEventListener('focusout', hide);
   });
-}
-
-function applyMobileSectionOrder() {
-  // Keep the source order identical on mobile and desktop.
-}
-
-function bindTargetTimeFormToggle() {
-  const navButtons = Array.from(document.querySelectorAll('.calculator-nav-btn'));
-  const calculatorPageContent = document.getElementById('calculator-page-content');
-  const fragmentCalculatorPanel = document.getElementById('fragment-calculator-panel');
-  const giftCalculatorPanel = document.getElementById('gift-calculator-panel');
-  const worldRallyPanel = document.getElementById('world-rally-panel');
-  const targetTimeFormPanel = document.getElementById('target-time-form-panel');
-
-  if (!navButtons.length || !calculatorPageContent || !fragmentCalculatorPanel || !giftCalculatorPanel || !worldRallyPanel || !targetTimeFormPanel) return;
-
-  const scroll = bindToolScroll(controllerEvents.signal);
-  let activePage;
-
-  const panels = {
-    primordial: calculatorPageContent,
-    fragment: fragmentCalculatorPanel,
-    gift: giftCalculatorPanel,
-    'world-rally': worldRallyPanel,
-    'target-time-form': targetTimeFormPanel,
-  };
-  const pageToTool = {
-    primordial: 'primordial',
-    fragment: 'equipment',
-    gift: 'gift',
-    'world-rally': 'world-rally',
-    'target-time-form': 'contribution',
-  };
-  const toolToPage = Object.fromEntries(Object.entries(pageToTool).map(([page, tool]) => [tool, page]));
-
-  const showPage = (page, shouldScroll = true, { updateHistory = true, replaceHistory = false, upgradeReport } = {}) => {
-    const requestedPage = panels[page] ? page : toolToPage[normalizeTool(page)];
-    const targetPage = panels[requestedPage] ? requestedPage : 'primordial';
-    if (shouldScroll && activePage === targetPage && !upgradeReport) {
-      scroll.toStart();
-      return;
-    }
-    if (updateHistory && !replaceHistory) scroll.save();
-    activePage = targetPage;
-    globalStore.update({ activeTool: pageToTool[targetPage] });
-    Object.entries(panels).forEach(([key, panel]) => {
-      panel.classList.toggle('hidden', key !== targetPage);
-    });
-    if (targetPage === 'world-rally') renderWorldRallyFromGlobalState();
-
-    navButtons.forEach((button) => {
-      const active = button.dataset.page === targetPage;
-      button.setAttribute('aria-current', active ? 'page' : 'false');
-      button.setAttribute('aria-pressed', String(active));
-    });
-
-
-    try { localStorage.setItem(ACTIVE_PAGE_STORAGE_KEY, targetPage); }
-    catch { /* Navigation remains available without storage. */ }
-    if (updateHistory) {
-      const tool = pageToTool[targetPage];
-      const url = new URL(window.location.href);
-      url.searchParams.set('tool', tool);
-      if (upgradeReport) url.searchParams.set('section', 'upgrades');
-      else if (tool !== 'contribution') url.searchParams.delete('section');
-      window.history[replaceHistory ? 'replaceState' : 'pushState'](scroll.entry(tool, replaceHistory), '', `${url.pathname}${url.search}${url.hash}`);
-      window.gtag?.('event', 'page_view', { page_title: `calculator:${tool}`, page_location: url.href });
-    }
-    window.dispatchEvent(new CustomEvent('sxstx:tool-change', { detail: { tool: pageToTool[targetPage], upgradeReport } }));
-    if (shouldScroll) scroll.toStart();
-  };
-
-  navButtons.forEach((button) => {
-    button.addEventListener('click', () => showPage(button.dataset.page || 'primordial'), { signal: controllerEvents.signal });
-  });
-  window.addEventListener('sxstx:open-upgrade-reports', (event) => {
-    showPage('contribution', true, { upgradeReport: event.detail });
-  }, { signal: controllerEvents.signal });
-  window.addEventListener('popstate', (event) => {
-    const tool = normalizeTool(new URLSearchParams(window.location.search).get('tool'));
-    showPage(toolToPage[tool], false, { updateHistory: false });
-    scroll.restore(event.state);
-  }, { signal: controllerEvents.signal });
-
-  const initialTool = normalizeTool(new URLSearchParams(window.location.search).get('tool'));
-  showPage(toolToPage[initialTool], false, { replaceHistory: true });
-}
-
-// Popstate arrives after the history entry has changed. Keep positions by entry
-// so forward navigation can recover the page we just left without writing on every scroll.
-function bindToolScroll(signal) {
-  const { history } = window;
-  history.scrollRestoration = 'manual';
-  const positions = new Map();
-  let current = history.state?.entryId ?? 0;
-  let serial = current;
-  let pending;
-  let timer;
-  let observer;
-  const move = (top) => window.scrollTo({ top, behavior: 'instant' });
-  function stop() {
-    if (pending == null) return;
-    observer?.disconnect();
-    window.clearTimeout(timer);
-    pending = null;
-  }
-  function remember() {
-    if (pending == null) positions.set(current, window.scrollY);
-  }
-  function save() {
-    remember();
-    history.replaceState({ ...history.state, scrollY: positions.get(current) }, '');
-  }
-  function restore(state) {
-    stop();
-    current = state?.entryId ?? 0;
-    const top = positions.get(current) ?? state?.scrollY ?? 0;
-    move(top);
-    if (!top) return;
-    // A temporary short layout may clamp scrollY while a sheet is loading.
-    pending = top;
-    observer = new window.ResizeObserver(() => {
-      if (pending != null && window.scrollY !== pending) move(pending);
-    });
-    observer.observe(document.body);
-    timer = window.setTimeout(stop, 20000);
-  }
-  window.addEventListener('scroll', remember, { passive: true, signal });
-  window.addEventListener('pagehide', save, { signal });
-  for (const name of ['pointerdown', 'touchstart', 'wheel', 'keydown']) {
-    window.addEventListener(name, stop, { passive: true, signal });
-  }
-  signal.addEventListener('abort', stop, { once: true });
-  return {
-    save, restore,
-    entry(tool, replace) {
-      if (replace) return { ...history.state, tool, entryId: current };
-      current = ++serial;
-      return { tool, entryId: current };
-    },
-    toStart() {
-      stop();
-      positions.set(current, 0);
-      move(0);
-    },
-  };
 }
 
 function updateTargetTimeFormDefaults() {
@@ -1866,15 +1491,6 @@ function getFragmentDisplayName(row) {
   const typeSuffix = stoneType ? `（${stoneType}）` : '';
   const dungeonSuffix = row?.dungeon_name ? ` - ${row.dungeon_name}` : '';
   return `${fragmentName}${typeSuffix}${dungeonSuffix}`;
-}
-
-function formatFragmentNumber(value, fractionDigits = 0) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) return '0';
-  return number.toLocaleString(getCurrentLanguage() === 'en' ? 'en-US' : getCurrentLanguage() === 'zh-Hans' ? 'zh-CN' : 'zh-Hant', {
-    maximumFractionDigits: fractionDigits,
-    minimumFractionDigits: 0,
-  });
 }
 
 function formatFragmentInputNumber(value, fractionDigits = 2) {
@@ -2052,653 +1668,6 @@ function getSelectedFragmentRow() {
   return fragmentRowsCache?.[index] || null;
 }
 
-function getGiftCategoryOptions() {
-  return [
-    ['daily', t('gift_category_daily')],
-    ['flower', t('gift_category_flower')],
-    ['book', t('gift_category_book')],
-    ['valuables', t('gift_category_valuables')],
-  ];
-}
-
-
-const GIFT_RECIPIENT_TYPES = [
-  { id: 'partner', labelKey: 'gift_recipient_partner', totalNeededLabelKey: 'gift_partner_total_needed_label' },
-  { id: 'star_god', labelKey: 'gift_recipient_star_god', totalNeededLabelKey: 'gift_star_god_total_needed_label' },
-];
-
-function getGiftRecipientType(value) {
-  return GIFT_RECIPIENT_TYPES.find((type) => type.id === value) || GIFT_RECIPIENT_TYPES[0];
-}
-
-function getGiftRowsData(recipientType = 'partner') {
-  const rows = giftRowsCache || [];
-  return {
-    levelRows: getGiftLevelRows(rows, recipientType),
-    qualityRows: getGiftQualityRows(rows),
-  };
-}
-
-const GIFT_CURRENT_LEVEL_BOUNDS = { min: 1, max: 99 };
-const GIFT_TARGET_LEVEL_BOUNDS = { min: 1, max: 100 };
-
-function clampGiftLevelInput(input, bounds, fallback) {
-  if (!input) return fallback;
-
-  input.min = String(bounds.min);
-  input.max = String(bounds.max);
-  input.step = '1';
-
-  const rawValue = Number(input.value);
-  const fallbackLevel = Number.isInteger(fallback) ? fallback : bounds.min;
-  const integerValue = Number.isFinite(rawValue) ? Math.trunc(rawValue) : fallbackLevel;
-  const clampedValue = Math.min(bounds.max, Math.max(bounds.min, integerValue));
-  input.value = String(clampedValue);
-  return clampedValue;
-}
-
-function calculateGiftFavorNeeded(levelRows, currentLevel, currentFavor, targetLevel) {
-  if (!levelRows.length || targetLevel <= currentLevel) {
-    return { totalNeeded: 0, missingLevels: [] };
-  }
-
-  const levelMap = new Map(levelRows.map((row) => [row.level, row.requiredFavor]));
-  const missingLevels = [];
-  let total = 0;
-  for (let level = currentLevel; level < targetLevel; level += 1) {
-    const required = levelMap.get(level);
-    if (!Number.isFinite(required)) {
-      missingLevels.push(level);
-      continue;
-    }
-    if (level === currentLevel) {
-      total += Math.max(0, required - currentFavor);
-    } else {
-      total += required;
-    }
-  }
-
-  return {
-    totalNeeded: missingLevels.length ? null : total,
-    missingLevels,
-  };
-}
-
-function getGiftAvailableKingdoms(row, category) {
-  const candidateRows = category ? getGiftKingdomRowsByCategory(String(row?.categories?.[category] || '')) : getGiftAvailableKingdomRowsAll(row);
-  return candidateRows.length
-    ? candidateRows.map((kingdom) => getGiftKingdomLabel(kingdom)).join(', ')
-    : t('gift_no_available_kingdoms');
-}
-
-function getGiftKingdomRowsByCategory(value) {
-  const names = String(value || '').split('、').map((name) => name.trim()).filter(Boolean);
-  if (!names.length) return [];
-
-  return giftKingdoms
-    .map((kingdom, fallbackRank) => {
-      const aliasRanks = kingdom.aliases
-        .map((alias) => names.indexOf(alias))
-        .filter((rank) => rank >= 0);
-      if (!aliasRanks.length) return null;
-      return {
-        ...kingdom,
-        sourceRank: Math.min(...aliasRanks) * giftKingdoms.length + fallbackRank,
-      };
-    })
-    .filter(Boolean)
-    .sort((a, b) => a.sourceRank - b.sourceRank);
-}
-
-function getGiftAvailableKingdomRowsAll(row) {
-  const rowsByKingdom = new Map();
-  const categories = row?.categories || {};
-
-  Object.values(categories).forEach((value) => {
-    getGiftKingdomRowsByCategory(value).forEach((kingdom) => {
-      const existing = rowsByKingdom.get(kingdom.id);
-      if (!existing || kingdom.sourceRank < existing.sourceRank) {
-        rowsByKingdom.set(kingdom.id, kingdom);
-      }
-    });
-  });
-
-  return [...rowsByKingdom.values()].sort((a, b) => a.sourceRank - b.sourceRank);
-}
-
-function getGiftOwnedGiftRows(qualityRows) {
-  return qualityRows
-    .slice()
-    .sort((a, b) => (
-      parseNumberValue(b.price) - parseNumberValue(a.price) ||
-      parseNumberValue(b.favor) - parseNumberValue(a.favor) ||
-      String(a.quality || '').localeCompare(String(b.quality || ''))
-    ))
-    .slice(0, 3)
-    .flatMap((row) => [1, 2].map((slot) => ({
-      ...row,
-      slotLabel: `${row.quality} ${slot}`,
-    })));
-}
-
-function calculateGiftQualityResult(row, totalNeeded, category) {
-  const favorPerGift = parseNumberValue(row?.favor);
-  const canCalculateQuantity = Number.isFinite(totalNeeded) && totalNeeded >= 0;
-  const giftsNeeded = canCalculateQuantity && favorPerGift > 0 ? Math.ceil(totalNeeded / favorPerGift) : null;
-  const totalCost = giftsNeeded === null ? null : giftsNeeded * parseNumberValue(row?.price);
-  const overflowFavor = giftsNeeded === null ? null : Math.max(0, giftsNeeded * favorPerGift - totalNeeded);
-  return {
-    quality: row?.quality || '',
-    favorPerGift,
-    price: parseNumberValue(row?.price),
-    giftsNeeded,
-    totalCost,
-    overflowFavor,
-    kingdoms: getGiftAvailableKingdoms(row, category),
-  };
-}
-
-function formatGiftNumber(value) {
-  if (!Number.isFinite(value)) return '--';
-  return formatFragmentNumber(value, 2);
-}
-
-function getGiftKingdomLabel(kingdom) {
-  return kingdom.name || t(kingdom.labelKey);
-}
-
-function readGiftKingdomCoins() {
-  return new Map(giftKingdoms.map((kingdom) => {
-    const value = parseNumberValue(document.getElementById(`gift-coins-${kingdom.id}`)?.value);
-    return [kingdom.id, Math.max(0, Math.trunc(value))];
-  }));
-}
-
-function readOwnedGiftCounts(ownedGiftRows) {
-  const counts = new Map();
-  ownedGiftRows.forEach((row, index) => {
-    const value = parseNumberValue(document.getElementById(`gift-owned-${index}`)?.value);
-    counts.set(row.quality, (counts.get(row.quality) || 0) + Math.max(0, Math.trunc(value)));
-  });
-  return counts;
-}
-
-function getAvailableGiftKingdoms(row, category) {
-  return getGiftKingdomRowsByCategory(row?.categories?.[category]);
-}
-
-function renderGiftSummaryItem(labelKey, value, options = {}) {
-  return summaryMetric({
-    label: t(labelKey),
-    value,
-    ...options,
-  });
-}
-
-function getGiftSourceRank(source) {
-  if (source?.kingdomId === 'owned' || source === 'owned') return -1;
-  if (Number.isFinite(source?.sourceRank)) return source.sourceRank;
-  const kingdomId = source?.kingdomId || source;
-  const index = giftKingdoms.findIndex((kingdom) => kingdom.id === kingdomId);
-  return index >= 0 ? index : giftKingdoms.length;
-}
-
-function getGiftPlanMetrics(plan) {
-  const purchases = plan?.purchases || [];
-  const paidPurchases = purchases.filter((purchase) => purchase.kingdomId !== 'owned');
-  const paidLocations = new Set(paidPurchases.map((purchase) => purchase.kingdomId));
-  const sourceSignature = [...paidLocations]
-    .map((kingdomId) => getGiftSourceRank(purchases.find((purchase) => purchase.kingdomId === kingdomId) || kingdomId))
-    .sort((a, b) => a - b)
-    .map((rank) => String(rank).padStart(2, '0'))
-    .join('|');
-
-  return {
-    paidGiftCount: paidPurchases.reduce((sum, purchase) => sum + purchase.quantity, 0),
-    paidLocationCount: paidLocations.size,
-    cost: plan?.cost || 0,
-    totalGiftCount: plan?.gifts || 0,
-    sourceSignature,
-  };
-}
-
-function compareGiftMetricValues(left, right) {
-  if (left.cost !== right.cost) return left.cost < right.cost ? -1 : 1;
-  if (left.paidGiftCount !== right.paidGiftCount) return left.paidGiftCount < right.paidGiftCount ? -1 : 1;
-  if (left.paidLocationCount !== right.paidLocationCount) return left.paidLocationCount < right.paidLocationCount ? -1 : 1;
-  if (left.sourceSignature !== right.sourceSignature) return left.sourceSignature.localeCompare(right.sourceSignature);
-  if (left.totalGiftCount !== right.totalGiftCount) return left.totalGiftCount < right.totalGiftCount ? -1 : 1;
-  return 0;
-}
-
-function compareGiftPlanState(a, b) {
-  if (!b) return a;
-  if (!a) return b;
-  return compareGiftMetricValues(getGiftPlanMetrics(a), getGiftPlanMetrics(b)) <= 0 ? a : b;
-}
-
-function addGiftPurchase(purchases, option, quantity) {
-  if (quantity <= 0) return purchases;
-  const next = purchases.map((purchase) => ({ ...purchase }));
-  const existing = next.find((purchase) => purchase.kingdomId === option.kingdom.id && purchase.quality === option.quality);
-  if (existing) {
-    existing.quantity += quantity;
-    existing.spent += option.price * quantity;
-    existing.obtainedFavor += option.favor * quantity;
-  } else {
-    next.push({
-      kingdomId: option.kingdom.id,
-      kingdomLabel: getGiftKingdomLabel(option.kingdom),
-      quality: option.quality,
-      favorPerGift: option.favor,
-      price: option.price,
-      sourceRank: getGiftSourceRank(option.kingdom),
-      quantity,
-      spent: option.price * quantity,
-      obtainedFavor: option.favor * quantity,
-    });
-  }
-  return next;
-}
-
-function buildGiftPurchaseOptions(qualityRows, category, coinsByKingdom) {
-  const options = [];
-  qualityRows.forEach((row) => {
-    const favor = Math.trunc(parseNumberValue(row.favor));
-    const price = Math.trunc(parseNumberValue(row.price));
-    if (!row.quality || favor <= 0 || price <= 0) return;
-
-    getAvailableGiftKingdoms(row, category).forEach((kingdom) => {
-      const budget = coinsByKingdom.get(kingdom.id) || 0;
-      const maxCount = Math.floor(budget / price);
-      if (maxCount <= 0) return;
-      options.push({
-        kingdom,
-        quality: row.quality,
-        favor,
-        price,
-        maxCount,
-      });
-    });
-  });
-  return options;
-}
-
-function buildOwnedGiftOptions(qualityRows, ownedGiftCounts) {
-  return qualityRows
-    .map((row) => ({
-      kingdom: { id: 'owned', labelKey: 'gift_owned_source_label' },
-      quality: row.quality,
-      favor: Math.trunc(parseNumberValue(row.favor)),
-      price: 0,
-      maxCount: ownedGiftCounts.get(row.quality) || 0,
-    }))
-    .filter((option) => option.quality && option.favor > 0 && option.maxCount > 0);
-}
-
-function optimizeGiftKingdomOptions(options, favorCap, budget) {
-  let states = new Map([[0, { favor: 0, cost: 0, gifts: 0, purchases: [] }]]);
-
-  options.forEach((option) => {
-    let remaining = option.maxCount;
-    let chunkSize = 1;
-    while (remaining > 0) {
-      const quantity = Math.min(chunkSize, remaining);
-      const chunk = {
-        favor: option.favor * quantity,
-        cost: option.price * quantity,
-        gifts: quantity,
-        option,
-        quantity,
-      };
-      const nextStates = new Map(states);
-      states.forEach((stateValue) => {
-        if (stateValue.cost + chunk.cost > budget) return;
-        const favor = Math.min(favorCap, stateValue.favor + chunk.favor);
-        const candidate = {
-          favor,
-          cost: stateValue.cost + chunk.cost,
-          gifts: stateValue.gifts + chunk.gifts,
-          purchases: addGiftPurchase(stateValue.purchases, chunk.option, chunk.quantity),
-        };
-        nextStates.set(favor, compareGiftPlanState(candidate, nextStates.get(favor)));
-      });
-      states = nextStates;
-      remaining -= quantity;
-      chunkSize *= 2;
-    }
-  });
-
-  return states;
-}
-
-function combineGiftKingdomPlans(currentStates, kingdomStates, favorCap) {
-  const nextStates = new Map();
-  currentStates.forEach((currentState) => {
-    kingdomStates.forEach((kingdomState) => {
-      const favor = Math.min(favorCap, currentState.favor + kingdomState.favor);
-      const candidate = {
-        favor,
-        cost: currentState.cost + kingdomState.cost,
-        gifts: currentState.gifts + kingdomState.gifts,
-        purchases: [...currentState.purchases, ...kingdomState.purchases],
-      };
-      nextStates.set(favor, compareGiftPlanState(candidate, nextStates.get(favor)));
-    });
-  });
-  return nextStates;
-}
-
-function compareGiftFinalPlan(candidate, best, neededFavor) {
-  if (!best) return candidate;
-  const candidateReachable = candidate.favor >= neededFavor;
-  const bestReachable = best.favor >= neededFavor;
-  if (candidateReachable !== bestReachable) return candidateReachable ? candidate : best;
-
-  if (candidateReachable) {
-    const candidateOverflow = candidate.favor - neededFavor;
-    const bestOverflow = best.favor - neededFavor;
-    if (candidateOverflow !== bestOverflow) return candidateOverflow < bestOverflow ? candidate : best;
-    const metricComparison = compareGiftMetricValues(getGiftPlanMetrics(candidate), getGiftPlanMetrics(best));
-    if (metricComparison !== 0) return metricComparison < 0 ? candidate : best;
-    return best;
-  }
-
-  if (candidate.favor !== best.favor) return candidate.favor > best.favor ? candidate : best;
-  const metricComparison = compareGiftMetricValues(getGiftPlanMetrics(candidate), getGiftPlanMetrics(best));
-  return metricComparison < 0 ? candidate : best;
-}
-
-function optimizeGiftPurchases(qualityRows, category, coinsByKingdom, ownedGiftCounts, neededFavor, ownedFirst = false) {
-  if (!Number.isFinite(neededFavor) || neededFavor <= 0) {
-    return { favor: 0, cost: 0, gifts: 0, purchases: [], reachable: neededFavor === 0 };
-  }
-
-  const ownedOptions = buildOwnedGiftOptions(qualityRows, ownedGiftCounts);
-  const paidOptions = buildGiftPurchaseOptions(qualityRows, category, coinsByKingdom);
-  const options = [
-    ...ownedOptions,
-    ...paidOptions,
-  ];
-  const maxGiftFavor = options.reduce((max, option) => Math.max(max, option.favor), 0);
-  const favorCap = Math.max(neededFavor, neededFavor + maxGiftFavor - 1);
-  let combinedStates = new Map([[0, { favor: 0, cost: 0, gifts: 0, purchases: [] }]]);
-
-  const ownedStates = optimizeGiftKingdomOptions(ownedOptions, favorCap, 0);
-  if (ownedFirst) {
-    let ownedBase = null;
-    ownedStates.forEach((stateValue) => {
-      ownedBase = compareGiftFinalPlan(stateValue, ownedBase, neededFavor);
-    });
-    if (ownedBase?.favor >= neededFavor) {
-      return { ...ownedBase, reachable: true };
-    }
-    combinedStates = new Map([[ownedBase?.favor || 0, ownedBase || { favor: 0, cost: 0, gifts: 0, purchases: [] }]]);
-  } else {
-    combinedStates = combineGiftKingdomPlans(combinedStates, ownedStates, favorCap);
-  }
-
-  giftKingdoms.forEach((kingdom) => {
-    const kingdomOptions = paidOptions.filter((option) => option.kingdom.id === kingdom.id);
-    const kingdomStates = optimizeGiftKingdomOptions(kingdomOptions, favorCap, coinsByKingdom.get(kingdom.id) || 0);
-    combinedStates = combineGiftKingdomPlans(combinedStates, kingdomStates, favorCap);
-  });
-
-  let best = null;
-  combinedStates.forEach((stateValue) => {
-    best = compareGiftFinalPlan(stateValue, best, neededFavor);
-  });
-
-  return {
-    ...(best || { favor: 0, cost: 0, gifts: 0, purchases: [] }),
-    reachable: Boolean(best && best.favor >= neededFavor),
-  };
-}
-
-function renderGiftPurchaseTable(purchases) {
-  if (!purchases.length) {
-    return `<div class="text-sm text-slate-600">${escapeHtml(t('gift_no_purchase_plan'))}</div>`;
-  }
-
-  const rows = purchases
-    .slice()
-    .sort((a, b) => getGiftSourceRank(a) - getGiftSourceRank(b) || a.price - b.price || a.quality.localeCompare(b.quality))
-    .map((item) => `
-      <tr>
-        <td class="gift-table-cell border px-3 py-2 font-semibold">${escapeHtml(item.kingdomLabel)}</td>
-        <td class="gift-table-cell border px-3 py-2">${escapeHtml(item.quality)}</td>
-        <td class="gift-table-cell border px-3 py-2 text-right">${formatGiftNumber(item.favorPerGift)}</td>
-        <td class="gift-table-cell border px-3 py-2 text-right">${formatGiftNumber(item.price)}</td>
-        <td class="gift-table-cell border px-3 py-2 text-right">${formatGiftNumber(item.quantity)}</td>
-        <td class="gift-table-cell border px-3 py-2 text-right">${formatGiftNumber(item.spent)}</td>
-        <td class="gift-table-cell border px-3 py-2 text-right">${formatGiftNumber(item.obtainedFavor)}</td>
-      </tr>
-    `).join('');
-
-  return `
-    <div class="responsive-table gift-table-shell">
-      <table class="text-sm border-collapse">
-        <thead>
-          <tr>
-            <th class="gift-table-cell border px-3 py-2 text-left">${escapeHtml(t('gift_table_kingdom'))}</th>
-            <th class="gift-table-cell border px-3 py-2 text-left">${escapeHtml(t('gift_table_quality'))}</th>
-            <th class="gift-table-cell border px-3 py-2 text-right">${escapeHtml(t('gift_table_favor'))}</th>
-            <th class="gift-table-cell border px-3 py-2 text-right">${escapeHtml(t('gift_table_price'))}</th>
-            <th class="gift-table-cell border px-3 py-2 text-right">${escapeHtml(t('gift_table_quantity'))}</th>
-            <th class="gift-table-cell border px-3 py-2 text-right">${escapeHtml(t('gift_table_spent'))}</th>
-            <th class="gift-table-cell border px-3 py-2 text-right">${escapeHtml(t('gift_table_obtained'))}</th>
-          </tr>
-        </thead>
-        <tbody>${rows}</tbody>
-      </table>
-    </div>
-  `;
-}
-
-function renderGiftPlanSection(titleKey, plan, neededFavor) {
-  const missingFavor = Number.isFinite(neededFavor) ? Math.max(0, neededFavor - plan.favor) : null;
-  const overflowFavor = Number.isFinite(neededFavor) && plan.reachable ? Math.max(0, plan.favor - neededFavor) : null;
-  return `
-    <div class="space-y-2">
-      <h4 class="text-lg font-bold">${escapeHtml(t(titleKey))}</h4>
-      <div class="grid grid-cols-2 md:grid-cols-4 gap-2 text-sm">
-        ${renderGiftSummaryItem('gift_obtainable_favor_label', formatGiftNumber(plan.favor), { variant: 'info' })}
-        ${renderGiftSummaryItem('gift_missing_favor_label', formatGiftNumber(missingFavor), { variant: missingFavor > 0 ? 'shortage' : 'success' })}
-        ${renderGiftSummaryItem('gift_overflow_label', formatGiftNumber(overflowFavor), { variant: 'overflow' })}
-        ${renderGiftSummaryItem('gift_total_cost_label', formatGiftNumber(plan.cost))}
-      </div>
-      ${renderGiftPurchaseTable(plan.purchases)}
-    </div>
-  `;
-}
-
-function renderGiftComparisonTable(results) {
-  const body = results.map((item) => `
-    <tr>
-      <td class="gift-table-cell border px-3 py-2 font-semibold">${escapeHtml(item.quality)}</td>
-      <td class="gift-table-cell border px-3 py-2 text-right">${formatGiftNumber(item.favorPerGift)}</td>
-      <td class="gift-table-cell border px-3 py-2 text-right">${formatGiftNumber(item.price)}</td>
-      <td class="gift-table-cell border px-3 py-2">${escapeHtml(item.kingdoms)}</td>
-    </tr>
-  `).join('');
-
-  return `
-    <div class="responsive-table gift-table-shell">
-      <table class="text-sm border-collapse">
-        <thead>
-          <tr>
-            <th class="gift-table-cell border px-3 py-2 text-left">${escapeHtml(t('gift_table_quality'))}</th>
-            <th class="gift-table-cell border px-3 py-2 text-right">${escapeHtml(t('gift_table_favor'))}</th>
-            <th class="gift-table-cell border px-3 py-2 text-right">${escapeHtml(t('gift_table_price'))}</th>
-            <th class="gift-table-cell border px-3 py-2 text-left">${escapeHtml(t('gift_table_kingdoms'))}</th>
-          </tr>
-        </thead>
-        <tbody>${body}</tbody>
-      </table>
-    </div>
-  `;
-}
-
-function updateGiftCalculatorResult() {
-  const result = document.getElementById('gift-calculator-result');
-  const purchaseTable = document.getElementById('gift-purchase-table');
-  const comparison = document.getElementById('gift-comparison-table');
-  const warning = document.getElementById('gift-level-warning');
-  if (!result || !purchaseTable || !comparison) return;
-
-  const recipientType = getGiftRecipientType(document.getElementById('gift-recipient-type')?.value);
-  const { levelRows, qualityRows } = getGiftRowsData(recipientType.id);
-  const currentLevelInput = document.getElementById('gift-current-level');
-  const targetLevelInput = document.getElementById('gift-target-level');
-  const currentLevel = clampGiftLevelInput(currentLevelInput, GIFT_CURRENT_LEVEL_BOUNDS, GIFT_CURRENT_LEVEL_BOUNDS.min);
-  const currentFavor = Math.max(0, Math.trunc(parseNumberValue(document.getElementById('gift-current-favor')?.value)));
-  const targetLevel = clampGiftLevelInput(targetLevelInput, GIFT_TARGET_LEVEL_BOUNDS, Math.min(GIFT_TARGET_LEVEL_BOUNDS.max, currentLevel + 1));
-  const selectedCategory = document.getElementById('gift-category')?.value || 'daily';
-  const { totalNeeded, missingLevels } = calculateGiftFavorNeeded(levelRows, currentLevel, currentFavor, targetLevel);
-
-  if (!levelRows.length || !qualityRows.length) {
-    if (warning) {
-      warning.classList.add('hidden');
-      warning.textContent = '';
-    }
-    result.innerHTML = `<div class="text-sm text-slate-600">${t('gift_no_data')}</div>`;
-    purchaseTable.innerHTML = '';
-    comparison.innerHTML = '';
-    return;
-  }
-
-  if (warning) {
-    if (missingLevels.length) {
-      warning.textContent = t('gift_missing_level_data', { levels: missingLevels.join(getCurrentLanguage() === 'en' ? ', ' : '、') });
-      warning.classList.remove('hidden');
-    } else {
-      warning.textContent = '';
-      warning.classList.add('hidden');
-    }
-  }
-
-  const coinsByKingdom = readGiftKingdomCoins();
-  const ownedGiftRows = getGiftOwnedGiftRows(qualityRows);
-  const ownedGiftCounts = readOwnedGiftCounts(ownedGiftRows);
-  const canOptimize = Number.isFinite(totalNeeded);
-  const minimumOverflowPlan = canOptimize
-    ? optimizeGiftPurchases(qualityRows, selectedCategory, coinsByKingdom, ownedGiftCounts, totalNeeded, false)
-    : { favor: null, cost: null, purchases: [], reachable: false };
-  const ownedFirstPlan = canOptimize
-    ? optimizeGiftPurchases(qualityRows, selectedCategory, coinsByKingdom, ownedGiftCounts, totalNeeded, true)
-    : { favor: null, cost: null, purchases: [], reachable: false };
-  const summaryPlan = minimumOverflowPlan;
-  const missingFavor = Number.isFinite(totalNeeded) ? Math.max(0, totalNeeded - summaryPlan.favor) : null;
-  const overflowFavor = canOptimize ? (summaryPlan.reachable ? Math.max(0, summaryPlan.favor - totalNeeded) : 0) : null;
-  result.innerHTML = [
-    renderGiftSummaryItem(recipientType.totalNeededLabelKey, formatGiftNumber(totalNeeded), { variant: 'default' }),
-    renderGiftSummaryItem('gift_obtainable_favor_label', formatGiftNumber(summaryPlan.favor), { variant: 'info' }),
-    renderGiftSummaryItem('gift_missing_favor_label', formatGiftNumber(missingFavor), { variant: missingFavor > 0 ? 'shortage' : 'success' }),
-    renderGiftSummaryItem('gift_total_cost_label', formatGiftNumber(summaryPlan.cost), { variant: 'default' }),
-    renderGiftSummaryItem('gift_overflow_label', formatGiftNumber(overflowFavor), { variant: 'overflow' }),
-    renderGiftSummaryItem('gift_reachable_label', summaryPlan.reachable ? t('gift_reachable_yes') : t('gift_reachable_no'), {
-      variant: summaryPlan.reachable ? 'success' : 'unavailable',
-      statusIcon: summaryPlan.reachable ? '?' : '?',
-    }),
-  ].join('');
-
-  purchaseTable.innerHTML = [
-    renderGiftPlanSection('gift_plan_min_overflow_title', minimumOverflowPlan, totalNeeded),
-    renderGiftPlanSection('gift_plan_owned_first_title', ownedFirstPlan, totalNeeded),
-  ].join('');
-  const comparisonResults = qualityRows.map((row) => calculateGiftQualityResult(row, totalNeeded, null));
-  comparison.innerHTML = renderGiftComparisonTable(comparisonResults);
-}
-
-async function renderGiftCalculator(saved = {}, isCurrent = () => true) {
-  const status = document.getElementById('gift-calculator-status');
-  const currentLevelInput = document.getElementById('gift-current-level');
-  const targetLevelInput = document.getElementById('gift-target-level');
-  const recipientTypeSelect = document.getElementById('gift-recipient-type');
-  const categorySelect = document.getElementById('gift-category');
-  const currentFavorInput = document.getElementById('gift-current-favor');
-  const kingdomCoinsContainer = document.getElementById('gift-kingdom-coins');
-  const ownedGiftsContainer = document.getElementById('gift-owned-gifts');
-  if (!currentLevelInput || !targetLevelInput || !recipientTypeSelect || !categorySelect || !kingdomCoinsContainer || !ownedGiftsContainer) return;
-
-  if (status) status.textContent = t('gift_loading');
-  await fetchGiftCalculatorRows();
-  if (!isCurrent()) return;
-  const savedRecipientType = getGiftRecipientType(saved['gift-recipient-type']);
-  const { levelRows, qualityRows } = getGiftRowsData(savedRecipientType.id);
-
-  recipientTypeSelect.innerHTML = GIFT_RECIPIENT_TYPES
-    .map((type) => `<option value="${type.id}">${escapeHtml(t(type.labelKey))}</option>`)
-    .join('');
-  categorySelect.innerHTML = getGiftCategoryOptions()
-    .map(([value, label]) => `<option value="${value}">${escapeHtml(label)}</option>`)
-    .join('');
-  kingdomCoinsContainer.innerHTML = giftKingdoms.map((kingdom) => {
-    const inputId = `gift-coins-${kingdom.id}`;
-    return `
-      <label class="block min-w-0">
-        <span class="block text-sm font-semibold mb-1">${escapeHtml(t('gift_kingdom_coin_label', { kingdom: getGiftKingdomLabel(kingdom) }))}</span>
-        <input id="${escapeHtml(inputId)}" type="number" min="0" step="1" class="input-field rounded p-2 w-full text-right" value="0" />
-      </label>
-    `;
-  }).join('');
-  const ownedGiftRows = getGiftOwnedGiftRows(qualityRows);
-  ownedGiftsContainer.innerHTML = ownedGiftRows.map((row, index) => {
-    const inputId = `gift-owned-${index}`;
-    return `
-      <label class="block min-w-0">
-        <span class="block text-sm font-semibold mb-1">${escapeHtml(row.slotLabel || row.quality)}</span>
-        <input id="${inputId}" type="number" min="0" step="1" class="input-field rounded p-2 w-full text-right" value="0" />
-      </label>
-    `;
-  }).join('');
-
-  currentLevelInput.disabled = false;
-  targetLevelInput.disabled = false;
-  recipientTypeSelect.disabled = false;
-  categorySelect.disabled = false;
-
-  const defaultCurrentLevel = GIFT_CURRENT_LEVEL_BOUNDS.min;
-  const defaultTargetLevel = Math.min(GIFT_TARGET_LEVEL_BOUNDS.max, defaultCurrentLevel + 1);
-  const defaults = {
-    'gift-current-level': String(defaultCurrentLevel),
-    'gift-target-level': String(defaultTargetLevel),
-    'gift-recipient-type': savedRecipientType.id,
-    'gift-category': 'daily',
-  };
-
-  [currentLevelInput, targetLevelInput].forEach((input) => {
-    const bounds = input.id === 'gift-current-level' ? GIFT_CURRENT_LEVEL_BOUNDS : GIFT_TARGET_LEVEL_BOUNDS;
-    input.min = String(bounds.min);
-    input.max = String(bounds.max);
-    input.value = saved[input.id] || defaults[input.id] || String(bounds.min);
-  });
-  giftKingdoms.forEach((kingdom) => {
-    const input = document.getElementById(`gift-coins-${kingdom.id}`);
-    if (input) input.value = saved[input.id] ?? '0';
-  });
-  ownedGiftRows.forEach((row, index) => {
-    const input = document.getElementById(`gift-owned-${index}`);
-    if (input) input.value = saved[input.id] ?? '0';
-  });
-
-  [recipientTypeSelect, categorySelect].forEach((select) => {
-    const desiredValue = saved[select.id] || defaults[select.id] || '';
-    const hasOption = Array.from(select.options).some((option) => option.value === desiredValue);
-    if (hasOption) select.value = desiredValue;
-  });
-  if (currentFavorInput && saved['gift-current-favor'] !== undefined) {
-    currentFavorInput.value = saved['gift-current-favor'];
-  }
-
-  if (status) {
-    status.textContent = levelRows.length && qualityRows.length
-      ? t('gift_loaded_status', { levels: levelRows.length, qualities: qualityRows.length })
-      : t('gift_no_data');
-  }
-  updateGiftCalculatorResult();
-}
-
 function getPreviousSeasonId(seasonId) {
   const seasonNumber = Number(String(seasonId || '').replace(/^s/i, ''));
   if (!Number.isFinite(seasonNumber) || seasonNumber <= 1) return '';
@@ -2728,24 +1697,6 @@ function filterRowsForCurrentAndPreviousFinal(rows) {
       row.dungeon_name === previousFinalDungeon
     )
   ));
-}
-
-function updateFragmentFeeRates(savedRate) {
-  const discount = document.getElementById('fragment-discount-fee')?.checked || false;
-  const feeSelect = document.getElementById('fragment-fee-rate');
-  if (!feeSelect) return;
-
-  const mode = discount ? 'discount' : 'normal';
-  const current = String(savedRate ?? feeSelect.value);
-  const rates = FRAGMENT_FEE_RATES[mode];
-  feeSelect.innerHTML = rates.map((rate) => `<option value="${rate}">${rate}%</option>`).join('');
-  feeSelect.value = rates.map(String).includes(current) ? current : String(rates[0]);
-
-  document.querySelectorAll('.fragment-fee-mode-btn').forEach((button) => {
-    const active = button.dataset.mode === mode;
-    button.classList.toggle('is-active', active);
-    button.setAttribute('aria-pressed', String(active));
-  });
 }
 
 function updateFragmentCalculator() {
@@ -2860,9 +1811,9 @@ function renderDungeonYieldCard(item, extraLabel = '') {
   const tierLabel = getFragmentTierLabel(item.tier);
   const detail = item.stonePerPiece > 0
     ? t('fragment_yield_detail', {
-        pieces: formatFragmentNumber(item.pieces),
-        stone: formatFragmentNumber(item.stonePerPiece, 2),
-        total: formatFragmentNumber(total, 2),
+        pieces: formatLocalizedNumber(item.pieces),
+        stone: formatLocalizedNumber(item.stonePerPiece, 2),
+        total: formatLocalizedNumber(total, 2),
       })
     : t('fragment_missing_stone_quantity');
 
@@ -2870,7 +1821,7 @@ function renderDungeonYieldCard(item, extraLabel = '') {
     <div class="info-item rounded-lg p-3">
       <div class="font-bold">${escapeHtml(itemName)}${extraLabel}</div>
       <div class="text-sm text-slate-600 mt-1">${escapeHtml(fragmentName)}（${escapeHtml(tierLabel)}）</div>
-      <div class="mt-2 text-lg font-bold">${formatFragmentNumber(total, 2)}</div>
+      <div class="mt-2 text-lg font-bold">${formatLocalizedNumber(total, 2)}</div>
       <div class="text-xs text-slate-500">${escapeHtml(detail)}</div>
     </div>
   `;
@@ -2906,36 +1857,6 @@ function updateDungeonFragmentYield() {
   result.innerHTML = rows.map((item) => renderDungeonYieldCard(item)).join('');
 }
 
-async function initFragmentCalculator(saved = {}, isCurrent = () => true) {
-  const select = document.getElementById('fragment-kind');
-  const status = document.getElementById('fragment-calculator-status');
-  if (!select) return;
-
-  if (status) status.textContent = t('fragment_loading');
-  const rows = await fetchFragmentRows();
-  if (!isCurrent()) return;
-  const visibleRows = filterRowsForCurrentAndPreviousFinal(rows);
-  select.innerHTML = visibleRows.map((row) => {
-    const index = rows.indexOf(row);
-    return `<option value="${index}">${escapeHtml(getFragmentDisplayName(row))}</option>`;
-  }).join('');
-
-  if (visibleRows.length === 0) {
-    select.innerHTML = `<option value="">${t('fragment_no_current_season_options')}</option>`;
-    select.disabled = true;
-    if (status) status.textContent = t('fragment_no_current_season_status');
-  } else {
-    select.disabled = false;
-    const savedValue = saved['fragment-kind'];
-    const hasSavedOption = Array.from(select.options).some((option) => option.value === savedValue);
-    if (hasSavedOption) select.value = savedValue;
-    if (status) status.textContent = t('fragment_loaded_status', { count: visibleRows.length });
-  }
-
-  updateFragmentFeeRates(saved['fragment-fee-rate']);
-  updateFragmentCalculator();
-}
-
 async function initDungeonFragmentYield(saved = {}, isCurrent = () => true) {
   const select = document.getElementById('fragment-dungeon-select');
   if (!select) return;
@@ -2959,51 +1880,6 @@ async function initDungeonFragmentYield(saved = {}, isCurrent = () => true) {
   }
 
   updateDungeonFragmentYield();
-}
-
-function readTargetDomValues() {
-  const saved = readCalculatorData();
-  const values = {};
-  document.querySelectorAll('[data-target-level]').forEach((input) => {
-    if (input.value !== '' || Object.hasOwn(saved, input.id) || !input.closest('.hidden')) {
-      values[input.id] = input.value;
-    }
-  });
-  return values;
-}
-
-function applyTargetDomValues(values) {
-  Object.entries(values).forEach(([id, value]) => {
-    const input = document.getElementById(id);
-    if (input) input.value = value;
-  });
-}
-
-function switchTargetLayout(containers, nextMode) {
-  const layoutSelect = document.getElementById('target-level-layout-mode');
-  const currentMode = layoutSelect?.value || 'compact';
-  if (!layoutSelect || currentMode === nextMode) return;
-  const relicMode = document.getElementById('target-relic-layout-mode')?.value || 'element';
-  const values = convertTargetLayout(readTargetDomValues(), currentMode, nextMode, relicMode);
-  applyTargetDomValues(values);
-  layoutSelect.value = nextMode;
-  saveAllInputs();
-  renderTargetLevels(containers.targetLevels);
-  loadAllInputs(['season-select']);
-  triggerRecalculate(containers);
-}
-
-function switchTargetRelicLayout(containers, nextMode) {
-  const relicSelect = document.getElementById('target-relic-layout-mode');
-  const currentMode = relicSelect?.value || 'element';
-  if (!relicSelect || currentMode === nextMode) return;
-  const values = convertRelicLayout(readTargetDomValues(), currentMode, nextMode);
-  applyTargetDomValues(values);
-  relicSelect.value = nextMode;
-  saveAllInputs();
-  renderTargetLevels(containers.targetLevels);
-  loadAllInputs(['season-select']);
-  triggerRecalculate(containers);
 }
 
 function markTargetRecommendationCustom(target) {
@@ -3045,7 +1921,7 @@ function renderDungeonPowerPanel(preset, dungeonPowerRows) {
   const targetCharacterInput = document.getElementById('target-character');
   const previousAutoLevel = parseNumberValue(targetCharacterInput?.dataset.dungeonAutoLevel);
   const targetValue = targetCharacterInput?.value.trim() || '';
-  const canAutoFillTarget = !hasCompletedInitialLoad || !targetValue || (previousAutoLevel > 0 && Number(targetValue) === previousAutoLevel);
+  const canAutoFillTarget = !features.hasCompletedInitialLoad() || !targetValue || (previousAutoLevel > 0 && Number(targetValue) === previousAutoLevel);
   if (targetCharacterInput && canAutoFillTarget && levelLimit > 0) {
     targetCharacterInput.value = String(levelLimit);
     targetCharacterInput.dataset.dungeonAutoLevel = String(levelLimit);
@@ -3076,134 +1952,6 @@ function renderDungeonPowerPanel(preset, dungeonPowerRows) {
   panel.classList.remove('hidden');
 }
 
-async function initGlobalContext(containers, saved = {}) {
-  const serverSelect = document.getElementById('server-select');
-  const playerInput = document.getElementById('player-code-input');
-  const playerError = document.getElementById('player-code-error');
-  if (!serverSelect || !playerInput) return;
-
-  const servers = await fetchServerRows();
-  globalContextEvents.abort();
-  globalContextEvents = new AbortController();
-  const signal = globalContextEvents.signal;
-  const current = globalStore.getState();
-  const savedPlayerNumber = normalizePlayerNumber(saved['player-code-input'] ?? saved.playerNumber ?? current.playerNumber);
-  const savedServerValue = String(saved['server-select'] ?? saved.serverId ?? saved.serverName ?? current.serverId ?? '').trim();
-  const savedServer = findServerById(servers, savedServerValue)
-    || servers.find((server) => server.server_name === savedServerValue)
-    || null;
-  let syncGeneration = 0;
-
-  const placeholder = document.createElement('option');
-  placeholder.value = '';
-  placeholder.disabled = true;
-  placeholder.textContent = t('server_select_placeholder');
-  serverSelect.replaceChildren(placeholder);
-  servers.forEach((server) => {
-    const option = document.createElement('option');
-    option.value = String(server.server_id);
-    option.dataset.serverId = String(server.server_id);
-    option.dataset.serverName = server.server_name;
-    option.textContent = `[${server.server_id}] ${server.server_name || t('server_unknown_name')}`;
-    serverSelect.appendChild(option);
-  });
-
-  const ensureServerOption = (serverId, serverName) => {
-    if (!serverId) return null;
-    let option = [...serverSelect.options].find((candidate) => candidate.value === serverId);
-    if (!option) {
-      option = document.createElement('option');
-      option.value = serverId;
-      option.dataset.serverId = serverId;
-      option.dataset.serverName = serverName || t('server_unknown_name');
-      option.textContent = `[${serverId}] ${option.dataset.serverName}`;
-      serverSelect.appendChild(option);
-    }
-    return option;
-  };
-
-  const persistLegacyCompatibility = (context) => {
-    const data = readCalculatorData();
-    data['player-code-input'] = context.playerNumber;
-    data['server-select'] = context.serverId;
-    writeCalculatorData(data);
-  };
-
-  const notifyContext = (context, source, previous) => {
-    const changed = ['playerNumber', 'playerSuffix', 'serverId', 'serverName', 'realmCode', 'realm', 'world']
-      .some((key) => previous[key] !== context[key]);
-    Object.assign(state, {
-      playerNumber: context.playerNumber,
-      playerSuffix: context.playerSuffix,
-      serverName: context.serverName,
-      realmCode: context.realmCode,
-      worldNumber: context.worldNumber,
-    });
-    if (!changed) return false;
-    globalStore.update({ ...context, parsedServer: context.server });
-    window.dispatchEvent(new CustomEvent('sxstx:global-context-change', { detail: { ...context, source } }));
-    return true;
-  };
-
-  const syncContext = async (source, inputValue, requestedServerId = '') => {
-    const generation = ++syncGeneration;
-    const previous = globalStore.getState();
-    const normalizedInput = normalizePlayerNumber(inputValue);
-    const next = resolvePlayerContext({
-      source,
-      playerNumber: normalizedInput,
-      serverId: requestedServerId,
-      serverRows: servers,
-      unknownName: t('server_unknown_name'),
-    });
-    playerInput.value = source === 'server-select' && next.playerNumber !== normalizedInput
-      ? next.playerNumber
-      : inputValue;
-    if (next.serverId) {
-      ensureServerOption(next.serverId, next.serverName);
-      serverSelect.value = next.serverId;
-    } else {
-      serverSelect.value = '';
-    }
-
-    if (playerError) {
-      playerError.textContent = normalizedInput && !/^\d{12}$/.test(normalizedInput)
-        ? t('player_code_invalid')
-        : '';
-    }
-
-    const didChange = notifyContext(next, source, previous);
-    if (didChange) persistLegacyCompatibility(next);
-    if (generation !== syncGeneration || !didChange) return;
-
-    if (source !== 'initial-load' && next.serverId !== previous.serverId) {
-      await initTargetTimeControls(containers);
-      updateTargetTimeFormDefaults();
-    }
-  };
-
-  if (savedPlayerNumber) playerInput.value = savedPlayerNumber;
-  serverSelect.addEventListener('change', () => {
-    void syncContext('server-select', playerInput.value, serverSelect.value);
-  }, { signal });
-  playerInput.addEventListener('input', () => {
-    void syncContext('player-input', playerInput.value);
-  }, { signal });
-
-  const savedPlayer = parsePlayerNumber(savedPlayerNumber, servers);
-  const initialServerId = savedPlayer.ok
-    ? savedPlayer.serverId
-    : deriveServerContext(savedServer?.server_id || savedServerValue, servers).serverId || '';
-  await syncContext('initial-load', savedPlayer.ok ? savedPlayerNumber : playerInput.value, initialServerId);
-  await initTargetTimeControls(containers);
-  window.addEventListener('languagechange', () => {
-    placeholder.textContent = t('server_select_placeholder');
-    Array.from(serverSelect.options).forEach((option) => {
-      if (!option.value) return;
-      option.textContent = `[${option.value}] ${option.dataset.serverName || t('server_unknown_name')}`;
-    });
-  }, { signal });
-}
 async function initWorldRally() {
   const playerInput = document.getElementById('player-code-input');
   const seasonSelect = document.getElementById('season-select');
@@ -3554,325 +2302,6 @@ function updateStoreSummaries() {
   updateStoreEstimateSummary();
 }
 
-
-
-const pendingInputUpdates = new Map();
-let inputUpdateTimer = null;
-
-function flushInputUpdates() {
-  clearTimeout(inputUpdateTimer);
-  inputUpdateTimer = null;
-  const updates = [...pendingInputUpdates.values()];
-  pendingInputUpdates.clear();
-  updates.forEach((update) => update());
-}
-
-function queueInputUpdate(feature, update) {
-  pendingInputUpdates.set(feature, update);
-  clearTimeout(inputUpdateTimer);
-  inputUpdateTimer = setTimeout(flushInputUpdates, 120);
-}
-
-function isCalculatorInput(input) {
-  return Boolean(input?.id && (
-    input.id === 'job-select'
-    || input.closest('#calculator-page-content, #fragment-calculator-panel, #gift-calculator-panel')
-  ));
-}
-
-function bindGlobalHandlers(containers) {
-  const inputValues = new WeakMap();
-  const valueOf = (input) => input.type === 'checkbox' ? input.checked : input.value;
-
-  document.addEventListener('input', (e) => {
-    if (isAppLoading) return;
-    const t = e.target;
-    if (t.tagName !== 'INPUT' || t.type === 'checkbox' || !isCalculatorInput(t)) return;
-    inputValues.set(t, valueOf(t));
-    mirrorCompactCurrentLevelInput(t);
-    if (t.id.startsWith('equipment-season-')) {
-      queueInputUpdate('equipment', () => { updateEquipmentSeasonScore(); saveAllInputs('equipment'); });
-      return;
-    }
-    if (t.id.startsWith('fragment-')) {
-      queueInputUpdate('fragment', () => { updateFragmentCalculator(); saveAllInputs('equipment'); });
-      return;
-    }
-    if (t.id.startsWith('gift-')) {
-      queueInputUpdate('gift', () => { updateGiftCalculatorResult(); saveAllInputs('gift'); });
-      return;
-    }
-    markTargetRecommendationCustom(t);
-    if (t.classList.contains('material-source-input')) {
-      const src = t.dataset.source;
-      const mat = t.dataset.material;
-      if (src && mat) updateMaterialSourceRow(src, mat);
-      if (src === 'store') updateStoreSummaries();
-    }
-    if (t.classList.contains('relic-dist-input')) updateRelicTotal();
-    queueInputUpdate('primordial', () => triggerRecalculate(containers));
-  }, { signal: controllerEvents.signal });
-
-  document.addEventListener('change', (e) => {
-    if (isAppLoading) return;
-    const t = e.target;
-    if (!['INPUT', 'SELECT'].includes(t.tagName) || !isCalculatorInput(t)) return;
-    if (t.id === 'relic-completed-level' || t.id === 'relic-next-progress') {
-      const saved = readCalculatorData();
-      delete saved['relic-migration-needs-reentry'];
-      writeCalculatorData(saved);
-      document.querySelector('[data-relic-migration-notice]')?.remove();
-    }
-    const alreadyUpdated = t.tagName === 'INPUT' && inputValues.has(t) && inputValues.get(t) === valueOf(t);
-    flushInputUpdates();
-    if (alreadyUpdated) return;
-    if (t.id === 'job-select') {
-      saveAllInputs('job');
-      void initEquipmentSeasonScore(readCalculatorData());
-      return;
-    }
-    if (t.id.startsWith('equipment-season-')) {
-      updateEquipmentSeasonScore();
-      saveAllInputs('equipment');
-      return;
-    }
-    if (t.id.startsWith('fragment-')) {
-      if (t.id === 'fragment-discount-fee') updateFragmentFeeRates();
-      if (t.id === 'fragment-dungeon-select') updateDungeonFragmentYield();
-      updateFragmentCalculator();
-      saveAllInputs('equipment');
-      return;
-    }
-    if (t.id.startsWith('gift-')) {
-      updateGiftCalculatorResult();
-      saveAllInputs('gift');
-      return;
-    }
-    if (t.tagName === 'INPUT') markTargetRecommendationCustom(t);
-    if (t.id === 'target-recommendation-type') {
-      saveAllInputs();
-      if (t.value !== 'custom') switchTargetLayout(containers, 'compact');
-      applyTargetRecommendation(t.value).then(() => triggerRecalculate(containers));
-      return;
-    }
-    if (t.classList.contains('material-source-input')) {
-      const src = t.dataset.source;
-      const mat = t.dataset.material;
-      if (src && mat) updateMaterialSourceRow(src, mat);
-      if (src === 'store') updateStoreSummaries();
-    }
-    if (t.classList.contains('relic-dist-input')) updateRelicTotal();
-    triggerRecalculate(containers);
-  }, { signal: controllerEvents.signal });
-
-  window.addEventListener('pagehide', flushInputUpdates, { signal: controllerEvents.signal });
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushInputUpdates();
-  }, { signal: controllerEvents.signal });
-
-  document.addEventListener('click', (e) => {
-    if (isAppLoading) {
-      e.preventDefault();
-      return;
-    }
-
-    flushInputUpdates();
-    const characterExpAction = e.target.closest(
-      '#enable-levelup-notify-btn, #enable-target-notify-btn, #enable-hoard-exp-notify-btn, #open-exp-required-form-btn'
-    );
-    if (characterExpAction) {
-      e.preventDefault();
-      if (characterExpAction.id === 'enable-levelup-notify-btn') enableLevelUpNotifications();
-      if (characterExpAction.id === 'enable-target-notify-btn') enableTargetLevelCalendar();
-      if (characterExpAction.id === 'enable-hoard-exp-notify-btn') enableNextSeasonExpHoardCalendar();
-      if (characterExpAction.id === 'open-exp-required-form-btn') openExpRequiredFormInterface(e);
-      return;
-    }
-
-    const feeButton = e.target.closest('.fragment-fee-mode-btn');
-    if (feeButton) {
-      const checkbox = document.getElementById('fragment-discount-fee');
-      if (!checkbox) return;
-
-      checkbox.checked = feeButton.dataset.mode === 'discount';
-      updateFragmentFeeRates();
-      updateFragmentCalculator();
-      saveAllInputs('equipment');
-      return;
-    }
-
-    const currentLayoutButton = e.target.closest('.current-layout-mode-btn');
-    if (currentLayoutButton) {
-      switchCurrentLevelLayout(containers, currentLayoutButton.dataset.category, currentLayoutButton.dataset.mode);
-      return;
-    }
-
-    const retry = e.target.closest('#retry-missing-data');
-    if (retry) {
-      retry.disabled = true;
-      saveAllInputs();
-      initializeActiveFeature(containers, readCalculatorData(), { retryMissing: true });
-      return;
-    }
-
-    if (e.target.closest('#target-apply-all')) {
-      if (!validateTargetInputs()) return;
-      if (document.getElementById('target-level-layout-mode')?.value === 'compact') {
-        const values = readTargetDomValues();
-        applyTargetDomValues(convertTargetLayout(values, 'compact', 'detailed', 'element', { applyAll: true }));
-      }
-      triggerRecalculate(containers);
-      return;
-    }
-
-    const targetLayoutButton = e.target.closest('.target-layout-mode-btn');
-    if (targetLayoutButton) {
-      switchTargetLayout(containers, targetLayoutButton.dataset.mode);
-      return;
-    }
-
-    const targetRelicButton = e.target.closest('.target-relic-mode-btn');
-    if (targetRelicButton) {
-      switchTargetRelicLayout(containers, targetRelicButton.dataset.mode);
-      return;
-    }
-
-  }, { signal: controllerEvents.signal });
-
-}
-
-
-function getFeatureStatusTarget(tool) {
-  if (tool === 'gift') return document.getElementById('gift-calculator-status');
-  if (tool === 'world-rally') return document.getElementById('world-rally-result');
-  if (tool === 'equipment') return document.getElementById('fragment-calculator-status');
-  return document.getElementById('global-data-status');
-}
-
-function setFeatureLoading(tool) {
-  const target = getFeatureStatusTarget(tool);
-  if (!target) return;
-  if (tool === 'world-rally') target.innerHTML = '<p class="world-rally-state">Loading World Rally data...</p>';
-  else target.textContent = 'Loading feature data...';
-}
-
-function renderFeatureUnavailable(tool, error, retry) {
-  const target = getFeatureStatusTarget(tool) || document.getElementById('global-data-status');
-  if (!target) return;
-  setGlobalDataStatus('unavailable', `${error?.sheet || 'Required Google data'} is unavailable.`);
-  target.replaceChildren();
-  const message = document.createElement('span');
-  const sheet = error?.sheet ? `${error.sheet} (gid ${error.gid})` : 'Required Google data';
-  message.textContent = `${sheet} is unavailable: ${error?.message || 'Unknown error'}`;
-  target.appendChild(message);
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'data-retry-button';
-  button.textContent = 'Retry';
-  button.addEventListener('click', retry, { once: true });
-  target.appendChild(button);
-}
-
-let activeFeatureGeneration = 0;
-async function initializeActiveFeature(containers, saved = {}, { refresh = false, retryMissing = false } = {}) {
-  const tool = globalStore.getState().activeTool || readToolFromLocation();
-  const generation = ++activeFeatureGeneration;
-  const seasonId = state.seasonId;
-  const isCurrent = () => generation === activeFeatureGeneration && seasonId === state.seasonId;
-  if (state.seasonUnavailable && tool === 'primordial') {
-    loadAllInputs(['season-select']);
-    setGlobalDataStatus('unavailable', t('season_load_failed'));
-    return;
-  }
-  window.dispatchEvent(new CustomEvent('sxstx:results'));
-  setFeatureLoading(tool);
-  if (refresh) clearRemoteDataMemoryCaches();
-
-  try {
-    loadAllInputs([], tool);
-    if (tool === 'primordial') loadAllInputs([], 'job');
-    if (tool === 'primordial') {
-      const costsOnly = retryMissing && state.missingFiles.every((key) => key.endsWith('UpgradeCosts'));
-      const applied = await loadDataForSeason(seasonId, isCurrent, retryMissing);
-      if (!isCurrent() || applied === false) return;
-      preprocessCostData();
-      if (!costsOnly) {
-        flushInputUpdates();
-        renderAll(containers);
-        bindTooltipLayers();
-        loadAllInputs(['season-select']);
-        await Promise.allSettled([
-          initEquipmentSeasonScore(saved, isCurrent),
-          renderPrimordialRecommendations(isCurrent),
-          loadMaterialAvgDefaults(),
-        ]);
-        if (!isCurrent()) return;
-        flushInputUpdates();
-        renderMaterialSource(containers);
-        loadAllInputs(['season-select']);
-        syncSavedCompactCurrentLevels();
-        restoreDungeonAutoTargetLevel();
-        updateDaysRemainingFromTarget();
-        updateAllMaterialSources();
-        updateRelicTotal();
-      }
-      triggerRecalculate(containers);
-    } else if (tool === 'equipment') {
-      await Promise.all([
-        initEquipmentSeasonScore(saved, isCurrent),
-        initFragmentCalculator(saved, isCurrent),
-        initDungeonFragmentYield(saved, isCurrent),
-      ]);
-      if (!isCurrent()) return;
-      updateFragmentFeeRates();
-      updateFragmentCalculator();
-    } else if (tool === 'gift') {
-      await renderGiftCalculator(saved, isCurrent);
-    } else if (tool === 'world-rally') {
-      await initWorldRally();
-    } else if (tool === 'contribution') {
-      const settled = await Promise.allSettled([initTargetTimeControls(containers, isCurrent)]);
-      if (!isCurrent()) return;
-      const failed = settled.find((result) => result.status === 'rejected');
-      if (failed) throw failed.reason;
-      updateTargetTimeFormDefaults();
-    }
-    if (!isCurrent()) return;
-    hasCompletedInitialLoad = true;
-    if (state.seasonUnavailable || (tool === 'primordial' && state.missingFiles.length)) {
-      setGlobalDataStatus('unavailable', t('data_status_unavailable'));
-      return;
-    }
-    setGlobalDataStatus(
-      state.cacheFallback ? 'stale' : 'ready',
-      state.cacheFallback ? t('cache_fallback_notice') : t('data_status_ready')
-    );
-  } catch (error) {
-    if (!isCurrent()) return;
-    console.error('[feature initialization]', tool, error);
-    renderFeatureUnavailable(tool, error, () => initializeActiveFeature(containers, saved, { refresh: true }));
-  }
-}
-
-async function handleSeasonChange(containers) {
-  const seasonSelector = document.getElementById('season-select');
-  state.seasonId = seasonSelector?.value || state.seasonId || 's2';
-  globalStore.update({ seasonId: state.seasonId });
-  state.cacheFallback = false;
-  containers.results?.replaceChildren();
-  window.dispatchEvent(new CustomEvent('sxstx:results'));
-  setGlobalDataStatus('loading', t('data_status_loading'));
-  const generation = ++activeFeatureGeneration;
-  const seasonId = state.seasonId;
-  const isCurrent = () => generation === activeFeatureGeneration && state.seasonId === seasonId;
-  await initTargetTimeControls(containers, isCurrent).catch((error) => {
-    if (isCurrent()) console.warn('[season presets]', error);
-  });
-  if (!isCurrent()) return;
-  await initializeActiveFeature(containers, readCalculatorData());
-  if (state.seasonId === seasonId) updateTargetTimeFormDefaults();
-}
-
 function openGoogleCalendarEvent({ title, details, eventTs }) {
   const eventStart = new Date(eventTs);
   const eventEnd = new Date(eventTs);
@@ -4001,128 +2430,146 @@ async function enableNextSeasonExpHoardCalendar() {
   });
 }
 
-let initialization = null;
-let controllerEvents = new AbortController();
-let globalContextEvents = new AbortController();
-let runtimeBound = false;
 
-function init() {
-  if (!initialization) {
-    initialization = initializeApplication().finally(() => { initialization = null; });
+const playerContext = createPlayerContext({
+  document, window, globalStore, state, fetchServerRows, readCalculatorData, writeCalculatorData,
+  initTargetTimeControls, updateTargetTimeFormDefaults,
+});
+const { initGlobalContext } = playerContext;
+const queue = createInputQueue();
+const { flushInputUpdates } = queue;
+const isLoading = () => application.isLoading();
+const triggerRecalculate = createRecalculate({
+  window, state, isLoading, refreshBedProgressSummary, computeAll, renderResults, saveAllInputs,
+});
+const { updateFragmentFeeRates, initFragmentCalculator } = createFragmentControls({
+  document, fetchFragmentRows, filterRowsForCurrentAndPreviousFinal, getFragmentDisplayName, updateFragmentCalculator,
+});
+
+function syncDerivedFields() {
+  syncSavedCompactCurrentLevels();
+  restoreDungeonAutoTargetLevel();
+  updateDaysRemainingFromTarget();
+  updateAllMaterialSources();
+  updateRelicTotal();
+}
+
+function syncDerivedInputs(t) {
+  if (t.classList.contains('material-source-input')) {
+    const src = t.dataset.source;
+    const mat = t.dataset.material;
+    if (src && mat) updateMaterialSourceRow(src, mat);
+    if (src === 'store') updateStoreSummaries();
   }
-  return initialization;
+  if (t.classList.contains('relic-dist-input')) updateRelicTotal();
 }
 
-function retryInitialization() {
-  return initialization ? initialization.then(init) : init();
-}
+const features = createFeatureLifecycle({
+  window, state, globalStore, loadAllInputs, readCalculatorData, clearRemoteDataMemoryCaches,
+  setGlobalDataStatus, ...createFeatureStatus(document, setGlobalDataStatus),
+  initTargetTimeControls, updateTargetTimeFormDefaults,
+  loaders: createToolLoaders({
+    primordial: createProgressionLoader({
+      state, loadDataForSeason, preprocessCostData, loadAllInputs, flushInputUpdates,
+      renderAll, bindTooltipLayers, initEquipmentSeasonScore, renderPrimordialRecommendations,
+      loadMaterialAvgDefaults, renderMaterialSource, syncDerivedFields, triggerRecalculate,
+    }),
+    equipment: createEquipmentLoader({
+      initEquipmentSeasonScore, initFragmentCalculator, initDungeonFragmentYield,
+      updateFragmentFeeRates, updateFragmentCalculator,
+    }),
+    renderGiftCalculator, initWorldRally, initTargetTimeControls, updateTargetTimeFormDefaults,
+  }),
+});
+const { initializeActiveFeature, handleSeasonChange } = features;
 
-async function initializeApplication() {
-  flushInputUpdates();
-  controllerEvents.abort();
-  globalContextEvents.abort();
-  controllerEvents = new AbortController();
-  let containers = null;
-  let saved = {};
-  let recordControls = null;
-
-  const bootstrap = await runShellBootstrap({
-    documentLike: document,
-    loadingMessage: t('loading_app_data'),
-    onLoadingChange(loading) {
-      isAppLoading = loading;
-      if (recordControls) recordControls.disabled = loading;
-    },
-    mountShell() {
-      containers = getContainers();
-      applyMobileSectionOrder();
-      renderAll(containers);
-    },
-    async restorePreferences() {
-      await initLanguage();
-      recordControls = mountLocalRecordControls(document.getElementById('local-record-controls'), {
-        beforeSwitch() {
-          flushInputUpdates();
-          if (hasStorageFailures() && !confirm(t('calculator_storage_switch_warning'))) {
-            throw new Error('Unsaved local changes');
-          }
-        },
-      });
-      recordControls.disabled = isAppLoading;
-      const warning = document.createElement('p');
-      warning.id = 'calculator-storage-warning';
-      warning.className = 'notice-panel notice-panel--warning';
-      warning.setAttribute('role', 'alert');
-      warning.dataset.i18n = 'calculator_storage_warning';
-      warning.textContent = t('calculator_storage_warning');
-      document.getElementById('local-record-controls').append(warning);
-      watchStorageFailures((failed) => { warning.hidden = !failed; });
-      renderAll(containers);
-      enhanceStaticFieldTooltips();
-      bindTooltipLayers();
-      bindGlobalHandlers(containers);
-      bindDataCacheHandlers(containers);
-      saved = readCalculatorData();
-      bindTargetTimeFormToggle();
-      await restoreSeasonOptions(containers, saved);
-
-      const clearLocalDataBtn = document.getElementById('clear-local-data-btn');
-      clearLocalDataBtn?.addEventListener('click', () => {
-        if (confirm(t('confirm_clear_local_data'))) {
-          if (!clearCalculatorData()) return;
-          alert(t('alert_local_data_cleared'));
-          location.reload();
-        }
-      }, { signal: controllerEvents.signal });
-    },
-    async initializeGlobalContext() {
-      globalStore.update({
-        activeTool: readToolFromLocation(),
-        seasonId: state.seasonId,
-        language: document.documentElement.lang,
-        theme: document.documentElement.dataset.theme || 'light',
-      });
-      if (!state.seasonUnavailable) await initGlobalContext(containers, saved);
-    },
-    onError(error, stage) {
-      console.error('[bootstrap]', stage, error);
-      renderBootstrapError(document, error, retryInitialization);
-    },
-    onTimeout(error) {
-      console.error('[bootstrap watchdog]', error);
-      renderBootstrapError(document, error, retryInitialization);
+function bindGlobalHandlers(containers, signal) {
+  const targets = createTargetActions(containers, triggerRecalculate);
+  const recalculate = () => triggerRecalculate(containers);
+  bindCalculatorInputs({
+    document, window, signal, isLoading, queue, saveAllInputs,
+    mirrorCompactCurrentLevelInput, markTargetRecommendationCustom, syncDerivedInputs,
+    updateEquipmentSeasonScore, updateFragmentCalculator, updateGiftCalculatorResult,
+    updateFragmentFeeRates, updateDungeonFragmentYield, initEquipmentSeasonScore, recalculate,
+    selectRecommendation(value) {
+      if (value !== 'custom') targets.switchTargetLayout('compact');
+      applyTargetRecommendation(value).then(recalculate);
     },
   });
-  if (!bootstrap.ok || !containers) return;
-  if (!runtimeBound) {
-    runtimeBound = true;
-    setupAutoUpdate();
-    setInterval(() => updateCurrentTime(containers.currentTimeDisplay), 1000);
-    updateCurrentTime(containers.currentTimeDisplay);
-
-    window.addEventListener('languagechange', () => {
-      flushInputUpdates();
-      applyStaticTranslations();
-      refreshSeasonSelectorLabels();
-      applyMobileSectionOrder();
-      renderAll(containers);
-      initializeActiveFeature(containers, readCalculatorData());
-    });
-    window.addEventListener('resize', applyMobileSectionOrder, { passive: true });
-    window.addEventListener('sxstx:tool-change', () => {
-      flushInputUpdates();
-      initializeActiveFeature(containers, readCalculatorData());
-    });
-    window.addEventListener(UPGRADE_REPORTS_UPDATED_EVENT, (event) => {
-      if (globalStore.getState().activeTool === 'primordial' && event.detail?.season === state.seasonId) {
-        flushInputUpdates();
-        initializeActiveFeature(containers, readCalculatorData());
-      }
-    });
-
-  }
-  initializeActiveFeature(containers, saved);
+  bindCalculatorClicks({
+    document, signal, isLoading, flushInputUpdates, targets,
+    switchCurrentLevelLayout: (category, mode) => switchCurrentLevelLayout(containers, category, mode),
+    enableLevelUpNotifications, enableTargetLevelCalendar, enableNextSeasonExpHoardCalendar,
+    openExpRequiredFormInterface,
+    selectFeeMode() {
+      updateFragmentFeeRates();
+      updateFragmentCalculator();
+      saveAllInputs('equipment');
+    },
+    retryMissing() {
+      saveAllInputs();
+      initializeActiveFeature(containers, readCalculatorData(), { retryMissing: true });
+    },
+  });
+  bindDataCacheHandlers({
+    window, document, signal, containers, state, globalStore, setGlobalDataStatus, triggerRecalculate, initGlobalContext,
+  });
 }
 
-document.addEventListener('DOMContentLoaded', init);
+const application = createApplicationLifecycle({
+  document, initializeActiveFeature,
+  beforeRestart() {
+    flushInputUpdates();
+    features.invalidate();
+    playerContext.dispose();
+  },
+  mountShell() {
+    const containers = getContainers();
+    renderAll(containers);
+    return containers;
+  },
+  async restorePreferences(containers, signal, registerControls) {
+    await initLanguage();
+    registerControls(bindLocalPreferences(signal, flushInputUpdates));
+    renderAll(containers);
+    enhanceStaticFieldTooltips();
+    bindTooltipLayers();
+    bindGlobalHandlers(containers, signal);
+    const saved = readCalculatorData();
+    bindToolNavigation({
+      window, document, signal, globalStore,
+      renderWorldRallyFromGlobalState: () => renderWorldRallyFromGlobalState(),
+    });
+    const restoreSeasonOptions = createSeasonSelector({
+      document, signal, state, globalStore, seasonOptions, loadSeasonOptions, fillSeasonSelect,
+      flushInputUpdates, readCalculatorData, writeCalculatorData,
+      initGlobalContext, initializeActiveFeature, handleSeasonChange,
+    });
+    await restoreSeasonOptions(containers, saved);
+    return saved;
+  },
+  async initializeGlobalContext(containers, saved) {
+    globalStore.update({
+      activeTool: readToolFromLocation(),
+      seasonId: state.seasonId,
+      language: document.documentElement.lang,
+      theme: document.documentElement.dataset.theme || 'light',
+    });
+    if (!state.seasonUnavailable) await initGlobalContext(containers, saved);
+  },
+  bindRuntime(containers, signal) {
+    bindRuntimeEvents({
+      window, signal, flushInputUpdates, refreshBedProgressSummary,
+      updateClock: () => updateCurrentTime(containers.currentTimeDisplay),
+      reload: () => initializeActiveFeature(containers, readCalculatorData()),
+      isActiveSeason: (season) => globalStore.getState().activeTool === 'primordial' && season === state.seasonId,
+      refreshLanguage() {
+        applyStaticTranslations();
+        refreshSeasonSelectorLabels();
+        renderAll(containers);
+      },
+    });
+  },
+});
 
+document.addEventListener('DOMContentLoaded', application.init);

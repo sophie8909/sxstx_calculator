@@ -4,7 +4,7 @@ import test from 'node:test';
 
 const files = [
   'index.html', 'css/style.css', 'css/world-rally.css',
-  'src/shared/components.js', 'src/app/shell.js', 'src/ui/view.js', 'src/ui/controller.js', 'src/form-relay.js',
+  'src/shared/components.js', 'src/app/shell.js', 'src/ui/view.js', 'src/ui/controller.js', 'src/features/gift/calculator.js', 'src/form-relay.js',
   'src/styles/tokens.css', 'src/styles/themes.css', 'src/styles/components.css', 'src/styles/fantasy.css',
   'src/styles/features/primordial.css', 'src/styles/features/equipment.css', 'src/styles/features/gift.css',
   'src/styles/features/world-rally.css', 'src/styles/features/contribution.css',

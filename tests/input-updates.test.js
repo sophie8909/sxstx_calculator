@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import vm from 'node:vm';
+import { createApplicationLifecycle, bindRuntimeEvents } from '../src/app/applicationLifecycle.js';
+import { bindCalculatorInputs, createInputQueue } from '../src/ui/calculatorInputs.js';
 import { runShellBootstrap } from '../src/app/bootstrap.js';
-
-const controller = await readFile(new URL('../src/ui/controller.js', import.meta.url), 'utf8');
-const inputHandlers = controller.slice(controller.indexOf('const pendingInputUpdates'), controller.indexOf('function getFeatureStatusTarget'));
 
 function createInputContext() {
   const document = new EventTarget();
@@ -14,21 +11,24 @@ function createInputContext() {
   let timerId = 0;
   const calls = [];
   document.querySelector = () => null;
-  const context = vm.createContext({
-    document, window, controllerEvents: new AbortController(), isAppLoading: false,
+  const queue = createInputQueue({
     setTimeout: (callback) => { timers.set(++timerId, callback); return timerId; },
     clearTimeout: (id) => timers.delete(id),
-    mirrorCompactCurrentLevelInput() {}, markTargetRecommendationCustom() {},
-    updateMaterialSourceRow() {}, updateStoreSummaries() {}, updateRelicTotal() {},
+  });
+  const events = new AbortController();
+  const bind = (signal) => bindCalculatorInputs({
+    document, window, signal, queue, isLoading: () => false,
+    mirrorCompactCurrentLevelInput: (input) => { if (input.id === 'equipment-current') calls.push('mirror'); },
+    markTargetRecommendationCustom() {}, syncDerivedInputs: () => calls.push('sync'),
     updateEquipmentSeasonScore: () => calls.push('equipment'),
     updateFragmentCalculator: () => calls.push('fragment'),
     updateGiftCalculatorResult: () => calls.push('gift'),
     updateFragmentFeeRates: () => calls.push('fees'),
     updateDungeonFragmentYield: () => calls.push('dungeon'),
-    triggerRecalculate: () => calls.push('primordial'),
+    recalculate: () => calls.push('primordial'),
     saveAllInputs: () => calls.push('save'),
   });
-  vm.runInContext(inputHandlers + '\nbindGlobalHandlers({});', context);
+  bind(events.signal);
   const field = (id, type = 'number', inCalculator = true) => ({
     id, type, tagName: 'INPUT', value: '1', checked: false,
     closest: (selector) => selector.includes('#calculator-page-content') && inCalculator ? {} : null,
@@ -40,7 +40,7 @@ function createInputContext() {
     document.dispatchEvent(event);
   };
   const tick = () => { const callbacks = [...timers.values()]; timers.clear(); callbacks.forEach((callback) => callback()); };
-  return { context, document, window, timers, calls, field, emit, tick };
+  return { events, bind, document, window, timers, calls, field, emit, tick };
 }
 
 test('input bursts coalesce and the matching change does not recalculate or save twice', () => {
@@ -85,10 +85,9 @@ test('unrelated form input is ignored and checkbox changes retain fee updates', 
 });
 
 test('aborting old bindings prevents duplicate delegated updates after Retry', () => {
-  const { context, calls, field, emit } = createInputContext();
-  context.controllerEvents.abort();
-  context.controllerEvents = new AbortController();
-  context.bindGlobalHandlers({});
+  const { events, bind, calls, field, emit } = createInputContext();
+  events.abort();
+  bind(new AbortController().signal);
   emit('change', field('gift-current'));
   assert.deepEqual(calls, ['gift', 'save']);
 });
@@ -114,17 +113,20 @@ test('timeout cannot become success or start later bootstrap stages after its re
 });
 
 test('Retry waits for the in-flight bootstrap and concurrent init calls share it', async () => {
-  const source = controller.slice(controller.indexOf('let initialization = null;'), controller.indexOf('async function initializeApplication()'));
   const releases = [];
   let calls = 0;
-  const context = vm.createContext({ AbortController, initializeApplication: () => {
-    calls += 1;
-    return new Promise((resolve) => releases.push(resolve));
-  } });
-  vm.runInContext(source, context);
+  const context = createApplicationLifecycle({
+    document: {}, beforeRestart() {}, mountShell() { return {}; },
+    restorePreferences() {
+      calls += 1;
+      return new Promise((resolve) => releases.push(resolve));
+    },
+    initializeGlobalContext() {}, bindRuntime() {}, initializeActiveFeature() {},
+  });
   const first = context.init();
   assert.equal(context.init(), first);
   const retry = context.retryInitialization();
+  await Promise.resolve();
   assert.equal(calls, 1);
   releases.shift()();
   await first;
@@ -132,4 +134,42 @@ test('Retry waits for the in-flight bootstrap and concurrent init calls share it
   assert.equal(calls, 2);
   releases.shift()();
   await retry;
+});
+
+test('derived fields update immediately and hidden documents flush all pending tools once', () => {
+  const { document, calls, emit, field, timers } = createInputContext();
+  emit('input', field('equipment-current'));
+  emit('input', field('gift-current'));
+  assert.deepEqual(calls, ['mirror', 'sync']);
+  document.visibilityState = 'hidden';
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.deepEqual(calls, ['mirror', 'sync', 'primordial', 'gift', 'save']);
+  assert.equal(timers.size, 0);
+});
+
+test('reinitialization replaces runtime listeners and timers and flushes before reloading', async () => {
+  const window = new EventTarget();
+  const timers = new Set();
+  window.setInterval = (fn) => { timers.add(fn); return fn; };
+  window.clearInterval = (fn) => timers.delete(fn);
+  const calls = [];
+  let generation = 0;
+  const app = createApplicationLifecycle({
+    document: {}, beforeRestart() {}, mountShell: () => ({ id: ++generation }),
+    restorePreferences() { window.dispatchEvent(new Event('sxstx:tool-change')); },
+    initializeGlobalContext() {}, initializeActiveFeature() {},
+    bindRuntime({ id }, signal) {
+      bindRuntimeEvents({
+        window, signal, updateClock() {}, refreshBedProgressSummary() {},
+        flushInputUpdates: () => calls.push('flush'), reload: () => calls.push(id),
+        refreshLanguage: () => calls.push('language'), isActiveSeason: () => false,
+      });
+    },
+  });
+  await app.init();
+  await app.init();
+  assert.equal(timers.size, 2);
+  window.dispatchEvent(new Event('sxstx:tool-change'));
+  window.dispatchEvent(new Event('languagechange'));
+  assert.deepEqual(calls, ['flush', 2, 'flush', 'language', 2]);
 });

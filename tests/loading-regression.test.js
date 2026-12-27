@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { createPlayerContext } from '../src/ui/playerContext.js';
+import { resolvePlayerContext } from '../src/core/serverWorlds.js';
 
 import {
   runShellBootstrap,
   setDocumentLoading,
 } from '../src/app/bootstrap.js';
 import {
-  CACHE_UPDATED_EVENT,
+  CACHE_FALLBACK_EVENT, CACHE_UPDATED_EVENT,
   fetchTextWithCache,
 } from '../src/services/dataCache.js';
 import {
@@ -15,6 +16,11 @@ import {
   loadSheet,
   validateSheetHeaders,
 } from '../src/services/dataService.js';
+import { createFeatureLifecycle } from '../src/app/featureLifecycle.js';
+import { createApplicationLifecycle } from '../src/app/applicationLifecycle.js';
+import { createFeatureStatus } from '../src/ui/featureStatus.js';
+import { createToolLoaders } from '../src/ui/featureLoaders.js';
+import { bindDataCacheHandlers } from '../src/ui/cacheEvents.js';
 import { SHEETS } from '../src/services/sheetRegistry.js';
 
 function createClassList(initial = []) {
@@ -42,7 +48,7 @@ function createElement() {
     removeAttribute: (name) => attributes.delete(name),
     appendChild(child) { this.children.push(child); },
     replaceChildren(...children) { this.children = children; },
-    addEventListener() {},
+    addEventListener(name, callback) { this[name] = callback; },
   };
 }
 
@@ -81,6 +87,43 @@ function installStorage() {
     clear: () => values.clear(),
   };
   return values;
+}
+
+function featureFixture(tool, overrides = {}) {
+  const document = createDocument();
+  const window = new EventTarget();
+  const state = { seasonId: 's2', missingFiles: [] };
+  const calls = [];
+  const setGlobalDataStatus = (status) => calls.push(status);
+  const loaders = createToolLoaders({
+    primordial: () => calls.push('primordial'),
+    equipment: () => calls.push('equipment'),
+    renderGiftCalculator: () => calls.push('gift'),
+    initWorldRally: () => calls.push('world-rally'),
+    ...overrides,
+  });
+  const lifecycle = createFeatureLifecycle({
+    window, state, globalStore: { getState: () => ({ activeTool: tool }) },
+    loaders, setGlobalDataStatus, ...createFeatureStatus(document, setGlobalDataStatus),
+    loadAllInputs() {}, clearRemoteDataMemoryCaches: () => calls.push('refresh'),
+  });
+  return { document, calls, ...lifecycle };
+}
+
+function cacheFixture() {
+  const window = new EventTarget();
+  const document = createDocument();
+  document.body.classList.toggle('app-loading', false);
+  const calls = [];
+  const state = { missingFiles: [] };
+  bindDataCacheHandlers({
+    window, document, state, signal: new AbortController().signal, containers: { results: {} },
+    globalStore: { getState: () => ({ activeTool: 'primordial' }) },
+    setGlobalDataStatus: (...args) => calls.push(args),
+    triggerRecalculate: () => calls.push('calculate'),
+    initGlobalContext: () => assert.fail('unexpected reload'),
+  });
+  return { window, document, state, calls };
 }
 
 test('1. full-screen loader closes when all initial requests succeed', async () => {
@@ -132,9 +175,22 @@ test('4. loading is scoped to the feature workspace without disabling the shell'
 });
 
 test('5. a feature failure does not prevent the shell from rendering', async () => {
-  const controller = await readFile(new URL('../src/ui/controller.js', import.meta.url), 'utf8');
-  assert.match(controller, /await runShellBootstrap\(\{/);
-  assert.match(controller, /initializeActiveFeature\(containers, saved\);/);
+  const { document, initializeActiveFeature } = featureFixture('gift', {
+    renderGiftCalculator() { throw Error('offline'); },
+  });
+  let feature;
+  const app = createApplicationLifecycle({
+    document, beforeRestart() {}, mountShell: () => ({}), restorePreferences() {},
+    initializeGlobalContext() {}, bindRuntime() {},
+    initializeActiveFeature(containers) {
+      assert.equal(document.body.classList.contains('app-loading'), false);
+      feature = initializeActiveFeature(containers);
+    },
+  });
+  await app.init();
+  await feature;
+  assert.equal(document.status.children[1].textContent, 'Retry');
+  assert.equal(app.isLoading(), false);
 });
 
 test('6. cached data renders without waiting for background refresh', async () => {
@@ -160,13 +216,9 @@ test('6. cached data renders without waiting for background refresh', async () =
 });
 
 test('7. a cache update does not recursively initialize the app', async () => {
-  const controller = await readFile(new URL('../src/ui/controller.js', import.meta.url), 'utf8');
-  const handler = controller.slice(
-    controller.indexOf('function bindDataCacheHandlers'),
-    controller.indexOf('function getMaterialInput')
-  );
-  assert.match(handler, /CACHE_UPDATED_EVENT/);
-  assert.doesNotMatch(handler, /handleSeasonChange|initializeActiveFeature|setAppLoading/);
+  const { window, calls } = cacheFixture();
+  window.dispatchEvent(new CustomEvent(CACHE_UPDATED_EVENT, { detail: { sheet: 'costs' } }));
+  assert.deepEqual(calls, [['ready', 'costs refreshed.']]);
 });
 
 test('8. duplicate concurrent gid requests are deduplicated', async () => {
@@ -208,47 +260,83 @@ test('10. missing headers produce an inline unavailable state', () => {
   );
 });
 
-test('11. direct world-rally route does not wait for progression sheets', async () => {
-  const controller = await readFile(new URL('../src/ui/controller.js', import.meta.url), 'utf8');
-  const worldBranch = controller.match(/else if \(tool === 'world-rally'\) \{([\s\S]*?)\n    \}/)?.[1] || '';
-  assert.match(worldBranch, /initServerSelector|initWorldRally/);
-  assert.doesNotMatch(worldBranch, /loadDataForSeason|initEquipmentSeasonScore/);
-});
-
-test('12. direct gift route does not wait for World Rally sheets', async () => {
-  const controller = await readFile(new URL('../src/ui/controller.js', import.meta.url), 'utf8');
-  const giftBranch = controller.match(/else if \(tool === 'gift'\) \{([\s\S]*?)\n    \}/)?.[1] || '';
-  assert.match(giftBranch, /renderGiftCalculator/);
-  assert.doesNotMatch(giftBranch, /initWorldRally|initServerSelector/);
-});
+for (const tool of ['world-rally', 'gift']) {
+  test('direct ' + tool + ' route only loads its own data', async () => {
+    const { calls, initializeActiveFeature } = featureFixture(tool);
+    await initializeActiveFeature({});
+    assert.deepEqual(calls, [tool, 'ready']);
+  });
+}
 
 test('13. Retry can recover from an initial failed request', async () => {
-  const controller = await readFile(new URL('../src/ui/controller.js', import.meta.url), 'utf8');
-  assert.match(controller, /button\.textContent = 'Retry'/);
-  assert.match(controller, /initializeActiveFeature\(containers, saved, \{ refresh: true \}\)/);
+  let attempts = 0;
+  const saved = { 'gift-current-level': '14' };
+  const { document, calls, initializeActiveFeature } = featureFixture('gift', {
+    renderGiftCalculator(snapshot) {
+      assert.equal(snapshot, saved);
+      if (!attempts++) throw Error('offline');
+    },
+  });
+  await initializeActiveFeature({}, saved);
+  const button = document.status.children[1];
+  assert.equal(button.textContent, 'Retry');
+  await button.click();
+  assert.equal(attempts, 2);
+  assert.deepEqual(calls, ['unavailable', 'refresh', 'ready']);
 });
 
-test('14. a stale cache notice does not reactivate the global overlay', async () => {
-  const controller = await readFile(new URL('../src/ui/controller.js', import.meta.url), 'utf8');
-  const handler = controller.slice(
-    controller.indexOf('function bindDataCacheHandlers'),
-    controller.indexOf('function getMaterialInput')
-  );
-  assert.match(handler, /showing cached data/);
-  assert.doesNotMatch(handler, /setAppLoading\(true\)/);
+test('14. a stale cache notice does not reactivate the global overlay', () => {
+  const { window, document, state, calls } = cacheFixture();
+  const fallback = (isCurrent) => window.dispatchEvent(new CustomEvent(CACHE_FALLBACK_EVENT, {
+    detail: { sheet: 'costs', isCurrent: () => isCurrent },
+  }));
+  fallback(false);
+  assert.deepEqual(calls, []);
+  fallback(true);
+  assert.equal(state.cacheFallback, true);
+  assert.deepEqual(calls, [['stale', 'costs refresh failed; showing cached data.'], 'calculate']);
+  assert.equal(document.body.classList.contains('app-loading'), false);
 });
 
-test('15. initial global context hydrates the target-time filter state even when persisted context is unchanged', async () => {
-  const controller = await readFile(new URL('../src/ui/controller.js', import.meta.url), 'utf8');
-  const notifyContext = controller.slice(
-    controller.indexOf('const notifyContext ='),
-    controller.indexOf('const syncContext =')
-  );
-  const hydrateIndex = notifyContext.indexOf('Object.assign(state');
-  const unchangedReturnIndex = notifyContext.indexOf('if (!changed) return false;');
-
-  assert.ok(hydrateIndex >= 0, 'legacy calculator state must be hydrated');
-  assert.ok(unchangedReturnIndex >= 0, 'unchanged persisted context should still avoid duplicate notifications');
-  assert.ok(hydrateIndex < unchangedReturnIndex, 'legacy state hydration must happen before the unchanged-context early return');
-  assert.match(notifyContext, /serverName: context\.serverName/);
+test('15. repeated context initialization hydrates filters and binds player input only once', async () => {
+  const servers = [{ server_id: '6000101', server_name: 'Example' }];
+  const playerNumber = '600010112345';
+  let current = resolvePlayerContext({ source: 'initial-load', playerNumber, serverRows: servers });
+  const state = {};
+  const window = new EventTarget();
+  const input = Object.assign(new EventTarget(), { value: '' });
+  const select = Object.assign(new EventTarget(), {
+    replaceChildren(...options) { this.options = options; },
+    appendChild(option) { this.options.push(option); },
+  });
+  const document = {
+    createElement, getElementById: (id) => ({ 'server-select': select, 'player-code-input': input })[id],
+  };
+  const notifications = [];
+  const writes = [];
+  const hydrated = [];
+  window.addEventListener('sxstx:global-context-change', (event) => notifications.push(event.detail));
+  let reads = 0;
+  const context = createPlayerContext({
+    document, window, state, fetchServerRows: async () => servers,
+    globalStore: { getState() { reads++; return current; }, update(change) { current = change; } },
+    readCalculatorData: () => ({}), writeCalculatorData: (snapshot) => writes.push(snapshot),
+    initTargetTimeControls: () => hydrated.push(state.serverName),
+  });
+  await context.initGlobalContext({});
+  await context.initGlobalContext({});
+  assert.deepEqual(hydrated, ['Example', 'Example']);
+  assert.equal(state.playerNumber, playerNumber);
+  assert.deepEqual(notifications, []);
+  assert.deepEqual(writes, []);
+  reads = 0;
+  input.value = '600010154321';
+  input.dispatchEvent(new Event('input'));
+  assert.equal(reads, 1);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].source, 'player-input');
+  assert.deepEqual(writes, [{ 'player-code-input': input.value, 'server-select': '6000101' }]);
+  context.dispose();
+  input.dispatchEvent(new Event('input'));
+  assert.equal(reads, 1);
 });
