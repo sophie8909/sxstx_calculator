@@ -1,4 +1,9 @@
 export const I18N_DICTIONARIES = {
+  mobile_settings: { 'zh-Hant': '設定', 'zh-Hans': '设置', en: 'Settings' },
+  record_manage: { 'zh-Hant': '紀錄管理', 'zh-Hans': '记录管理', en: 'Manage' },
+  result_summary: { 'zh-Hant': '計算摘要', 'zh-Hans': '计算摘要', en: 'Summary' },
+  result_jump: { 'zh-Hant': '查看結果', 'zh-Hans': '查看结果', en: 'View results' },
+  ui_language: { 'zh-Hant': '語言', 'zh-Hans': '语言', en: 'Language' },
   "actual_exp": {
     "zh-Hant": "實際經驗",
     "zh-Hans": "实际经验"

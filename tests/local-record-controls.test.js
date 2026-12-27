@@ -76,7 +76,7 @@ function createControls({ initializeError = false, switchError = false, createEr
     calls, container, controls, events, nodes,
     select: nodes.find((node) => node.tagName === 'select'),
     input: nodes.find((node) => node.tagName === 'input'),
-    button: nodes.find((node) => node.tagName === 'button'),
+    button: nodes.find((node) => node['data-i18n'] === 'local_record_add'),
     status: nodes.find((node) => node.role === 'status'),
   };
 }
@@ -129,11 +129,23 @@ test('mount replaces container content, initialization errors disable controls, 
   const ui = createControls();
   assert.equal(ui.container.children.length, 1);
   assert.equal(ui.container.children[0], ui.controls);
-  assert.ok(ui.nodes.every((node) => !node.id));
+  assert.ok(ui.nodes.filter((node) => node.tagName !== 'div').every((node) => !node.id));
 
   const failed = createControls({ initializeError: true });
   assert.equal(failed.select.disabled, true);
   assert.equal(failed.input.disabled, true);
   assert.equal(failed.button.disabled, true);
   assert.equal(failed.status.textContent, 'local_record_error');
+});
+
+test('record management groups only rename and add under one disclosure', () => {
+  const ui = createControls();
+  const manage = ui.nodes.find((node) => node['data-i18n'] === 'record_manage');
+  assert.equal(manage['aria-expanded'], 'false');
+  const panels = ui.nodes.filter((node) => node.id === manage['aria-controls']);
+  assert.equal(panels.length, 1);
+  assert.equal(panels[0].children.length, 2);
+  assert.equal(panels[0].children[1], ui.button);
+  assert.ok(panels[0].children[0].children.includes(ui.input));
+  assert.ok(ui.controls.children[0].children.includes(ui.select));
 });

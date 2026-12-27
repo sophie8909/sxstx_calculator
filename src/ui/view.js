@@ -1,3 +1,4 @@
+import { RESULT_MATERIALS } from '../features/progression/mobileSummary.js';
 import { el, fmt } from '../utils/format.js';
 import { getCurrentLanguage, t } from '../i18n-inline.js';
 import { setReadOnlyField } from '../shared/components.js';
@@ -900,7 +901,7 @@ export function renderResults(containers, payload, missingFiles = [], options = 
   }
 
   const { required = {}, gains = {}, deficit = {}, materialErrors = {}, estimated = {} } = payload;
-  const displayOrder = ['rola', 'stoneOre', 'essence', 'sand', 'freezeDried'];
+  const displayOrder = RESULT_MATERIALS;
   const list = el('div', ['flex', 'flex-col', 'gap-3', 'w-full']);
 
   displayOrder.forEach((matId) => {

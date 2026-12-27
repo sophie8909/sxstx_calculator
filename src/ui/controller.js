@@ -1289,6 +1289,9 @@ function triggerRecalculate(containers) {
   refreshBedProgressSummary();
   const payload = computeAll(containers);
   renderResults(containers, payload, state.missingFiles, { cacheFallback: state.cacheFallback });
+  window.dispatchEvent(new CustomEvent('sxstx:results', {
+    detail: state.missingFiles.length || state.cacheFallback ? null : payload,
+  }));
   saveAllInputs();
 }
 
@@ -1544,7 +1547,8 @@ async function restoreSeasonOptions(containers, saved) {
       notice.id = 'season-load-error';
       notice.className = 'notice-panel notice-panel--warning';
       notice.setAttribute('role', 'alert');
-      select.after(notice);
+      const context = document.getElementById('context-fields');
+      (context || select).after(notice);
     }
     const retry = document.createElement('button');
     retry.type = 'button';
@@ -1697,11 +1701,8 @@ function bindTargetTimeFormToggle() {
 
   if (!navButtons.length || !calculatorPageContent || !fragmentCalculatorPanel || !giftCalculatorPanel || !worldRallyPanel || !targetTimeFormPanel) return;
 
-  const scrollToToggle = () => {
-    const firstButton = navButtons[0];
-    const top = firstButton.getBoundingClientRect().top + window.scrollY - 24;
-    window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
-  };
+  const scroll = bindToolScroll(controllerEvents.signal);
+  let activePage;
 
   const panels = {
     primordial: calculatorPageContent,
@@ -1722,6 +1723,12 @@ function bindTargetTimeFormToggle() {
   const showPage = (page, shouldScroll = true, { updateHistory = true, replaceHistory = false, upgradeReport } = {}) => {
     const requestedPage = panels[page] ? page : toolToPage[normalizeTool(page)];
     const targetPage = panels[requestedPage] ? requestedPage : 'primordial';
+    if (shouldScroll && activePage === targetPage && !upgradeReport) {
+      scroll.toStart();
+      return;
+    }
+    if (updateHistory && !replaceHistory) scroll.save();
+    activePage = targetPage;
     globalStore.update({ activeTool: pageToTool[targetPage] });
     Object.entries(panels).forEach(([key, panel]) => {
       panel.classList.toggle('hidden', key !== targetPage);
@@ -1742,11 +1749,11 @@ function bindTargetTimeFormToggle() {
       url.searchParams.set('tool', tool);
       if (upgradeReport) url.searchParams.set('section', 'upgrades');
       else if (tool !== 'contribution') url.searchParams.delete('section');
-      window.history[replaceHistory ? 'replaceState' : 'pushState']({ tool }, '', `${url.pathname}${url.search}${url.hash}`);
+      window.history[replaceHistory ? 'replaceState' : 'pushState'](scroll.entry(tool, replaceHistory), '', `${url.pathname}${url.search}${url.hash}`);
       window.gtag?.('event', 'page_view', { page_title: `calculator:${tool}`, page_location: url.href });
     }
     window.dispatchEvent(new CustomEvent('sxstx:tool-change', { detail: { tool: pageToTool[targetPage], upgradeReport } }));
-    if (shouldScroll) scrollToToggle();
+    if (shouldScroll) scroll.toStart();
   };
 
   navButtons.forEach((button) => {
@@ -1755,13 +1762,74 @@ function bindTargetTimeFormToggle() {
   window.addEventListener('sxstx:open-upgrade-reports', (event) => {
     showPage('contribution', true, { upgradeReport: event.detail });
   }, { signal: controllerEvents.signal });
-  window.addEventListener('popstate', () => {
+  window.addEventListener('popstate', (event) => {
     const tool = normalizeTool(new URLSearchParams(window.location.search).get('tool'));
     showPage(toolToPage[tool], false, { updateHistory: false });
+    scroll.restore(event.state);
   }, { signal: controllerEvents.signal });
 
   const initialTool = normalizeTool(new URLSearchParams(window.location.search).get('tool'));
   showPage(toolToPage[initialTool], false, { replaceHistory: true });
+}
+
+// Popstate arrives after the history entry has changed. Keep positions by entry
+// so forward navigation can recover the page we just left without writing on every scroll.
+function bindToolScroll(signal) {
+  const { history } = window;
+  history.scrollRestoration = 'manual';
+  const positions = new Map();
+  let current = history.state?.entryId ?? 0;
+  let serial = current;
+  let pending;
+  let timer;
+  let observer;
+  const move = (top) => window.scrollTo({ top, behavior: 'instant' });
+  function stop() {
+    if (pending == null) return;
+    observer?.disconnect();
+    window.clearTimeout(timer);
+    pending = null;
+  }
+  function remember() {
+    if (pending == null) positions.set(current, window.scrollY);
+  }
+  function save() {
+    remember();
+    history.replaceState({ ...history.state, scrollY: positions.get(current) }, '');
+  }
+  function restore(state) {
+    stop();
+    current = state?.entryId ?? 0;
+    const top = positions.get(current) ?? state?.scrollY ?? 0;
+    move(top);
+    if (!top) return;
+    // A temporary short layout may clamp scrollY while a sheet is loading.
+    pending = top;
+    observer = new window.ResizeObserver(() => {
+      if (pending != null && window.scrollY !== pending) move(pending);
+    });
+    observer.observe(document.body);
+    timer = window.setTimeout(stop, 20000);
+  }
+  window.addEventListener('scroll', remember, { passive: true, signal });
+  window.addEventListener('pagehide', save, { signal });
+  for (const name of ['pointerdown', 'touchstart', 'wheel', 'keydown']) {
+    window.addEventListener(name, stop, { passive: true, signal });
+  }
+  signal.addEventListener('abort', stop, { once: true });
+  return {
+    save, restore,
+    entry(tool, replace) {
+      if (replace) return { ...history.state, tool, entryId: current };
+      current = ++serial;
+      return { tool, entryId: current };
+    },
+    toStart() {
+      stop();
+      positions.set(current, 0);
+      move(0);
+    },
+  };
 }
 
 function updateTargetTimeFormDefaults() {
@@ -3779,6 +3847,7 @@ async function initializeActiveFeature(containers, saved = {}, { refresh = false
     setGlobalDataStatus('unavailable', t('season_load_failed'));
     return;
   }
+  window.dispatchEvent(new CustomEvent('sxstx:results'));
   setFeatureLoading(tool);
   if (refresh) {
     clearControllerRemoteRowsCaches();
@@ -3852,6 +3921,7 @@ async function handleSeasonChange(containers) {
   globalStore.update({ seasonId: state.seasonId });
   state.cacheFallback = false;
   containers.results?.replaceChildren();
+  window.dispatchEvent(new CustomEvent('sxstx:results'));
   setGlobalDataStatus('loading', t('data_status_loading'));
   const generation = ++activeFeatureGeneration;
   const seasonId = state.seasonId;

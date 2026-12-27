@@ -1,7 +1,8 @@
+import { mountMobileSummary } from '../features/progression/mobileSummary.js';
 import { validateTargetInput, validateTargetInputs } from '../ui/targetValidation.js';
 import { normalizeTool } from './router.js';
 import { confirmationNotice, element, featureTabs, navButton } from '../shared/components.js';
-import { applyVisualThemePreference } from '../theme.js';
+import { mountMobileControls } from './mobileControls.js';
 import { mountUpgradeReports } from '../features/contribution/upgrade-reports.js';
 
 const COPY = {
@@ -243,7 +244,7 @@ function updateLabels(root, tool) {
   const targetLabel = root.querySelector('.independent-character-target > span');
   if (targetLabel) targetLabel.textContent = copy.characterTarget;
   root.querySelector('.context-toggle strong').textContent = copy.context;
-  root.querySelector('.context-toggle small').textContent = copy.contextHint;
+  root.querySelector('.global-context-panel').setAttribute('aria-label', copy.context);
 
   root.querySelectorAll('.empty-state').forEach((state) => {
     state.querySelector('h3').textContent = copy.unavailableTitle;
@@ -281,23 +282,21 @@ function mountAppShell() {
   const mobileHeader = element('header', { className: 'mobile-header' }, [
     element('img', { className: 'brand-mark', src: faviconUrl, alt: '' }), element('strong', { text: copy.product }),
   ]);
-  if (visualTheme) {
-    const mobileVisualTheme = visualTheme.cloneNode(true);
-    const select = mobileVisualTheme.querySelector('[data-visual-theme-select]');
-    select?.addEventListener('change', () => applyVisualThemePreference(select.value));
-    mobileHeader.prepend(mobileVisualTheme);
-  }
   const topbar = element('header', { className: 'top-bar' }, [
     element('div', { className: 'feature-heading' }, [
       element('h1', { id: 'current-feature-title', text: copy.features.primordial[0] }),
       element('p', { id: 'current-feature-description', text: copy.features.primordial[1] }),
     ]),
+    element('button', {
+      type: 'button', className: 'compact-toggle btn-secondary', 'data-i18n': 'mobile_settings',
+      'aria-controls': 'topbar-controls', 'aria-expanded': 'false',
+    }),
     element('div', { id: 'topbar-controls', className: 'topbar-controls' }),
   ]);
   const context = element('section', { className: 'global-context-panel', ariaLabel: copy.context });
   context.innerHTML = `
-    <button type="button" class="context-toggle" aria-expanded="false"><span><strong>${copy.context}</strong><small>${copy.contextHint}</small></span><span aria-hidden="true">v</span></button>
-    <div class="context-grid">
+    <button type="button" class="context-toggle" aria-controls="context-fields" aria-expanded="false"><span><strong>${copy.context}</strong><small>${copy.contextHint}</small></span><span aria-hidden="true">v</span></button>
+    <div class="context-grid" id="context-fields">
       <div id="context-season" class="context-field"></div><div id="context-player" class="context-field"></div>
       <div id="context-server" class="context-field"></div>
       <div id="context-status" class="context-status"></div>
@@ -313,6 +312,7 @@ function mountAppShell() {
   const language = document.getElementById('language-select');
   const theme = document.querySelector('[data-theme-select-wrap]');
   if (language) {
+    language.dataset.i18nAriaLabel = 'ui_language';
     const wrap = element('label', { className: 'topbar-control' }, [element('span', { text: 'A' }), language]);
     root.querySelector('#topbar-controls').append(wrap);
   }
@@ -337,11 +337,8 @@ function mountAppShell() {
   prepareContributionTabs(document.getElementById('target-time-form-panel'), copy);
 
   legacyLayout.classList.add('legacy-layout-source');
-  const toggle = root.querySelector('.context-toggle');
-  toggle.addEventListener('click', () => {
-    const expanded = context.classList.toggle('is-expanded');
-    toggle.setAttribute('aria-expanded', String(expanded));
-  });
+  mountMobileControls(root);
+  mountMobileSummary(root);
 
   const initial = normalizeTool(new URLSearchParams(location.search).get('tool'));
   updateLabels(root, initial);

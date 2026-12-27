@@ -15,7 +15,11 @@ test('visual theme persists separately from the light and dark preference', asyn
   assert.equal(themeSettings.visualKey, 'sxstx_visual_theme');
   assert.equal(themeSettings.ids.at(-1), 'christmas');
   assert.match(theme, /document\.documentElement\.dataset\.visualTheme/);
-  assert.match(shell, /applyVisualThemePreference/);
+  assert.match(theme, /applyVisualThemePreference\(select.value\)/);
+  assert.doesNotMatch(shell, /visualTheme\.cloneNode/);
+  const mobile = await read('src/app/mobileControls.js');
+  assert.match(mobile, /settings\.prepend\(visual\)/);
+  assert.match(mobile, /before\(visual\)/);
   assert.match(shell, /faviconUrl = new URL/);
   assert.match(fantasy, /sidebar-illustration/);
 });

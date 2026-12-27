@@ -18,7 +18,7 @@ function fixture(saved, tool = 'primordial') {
     return input;
   };
   const context = vm.createContext({
-    STORAGE_KEY: 'calculator',
+    STORAGE_KEY: 'calculator', CustomEvent, window: new EventTarget(),
     localStorage: { getItem: () => storage, setItem: (_, value) => { storage = value; } },
     document: { getElementById: (id) => fields.get(id), querySelectorAll: () => [...fields.values()] },
     globalStore: { getState: () => ({ activeTool: tool }) },
@@ -41,6 +41,23 @@ function fixture(saved, tool = 'primordial') {
   vm.runInContext(persistence + '\n' + recalculate + '\n' + initializer, context);
   return { context, fields, field, saved: () => JSON.parse(storage) };
 }
+
+test('summary invalidates previous results on reload and incomplete seasons', async () => {
+  const { context } = fixture({});
+  const details = [];
+  context.window.addEventListener('sxstx:results', (event) => details.push(event.detail));
+  const result = { deficit: { rola: 18 } };
+  context.computeAll = () => result;
+  await context.initializeActiveFeature({});
+  assert.deepEqual(details, [null, result]);
+  context.state.missingFiles = ['equipmentUpgradeCosts'];
+  context.triggerRecalculate({});
+  assert.equal(details.at(-1), null);
+  context.state.missingFiles = [];
+  context.state.cacheFallback = true;
+  context.triggerRecalculate({});
+  assert.equal(details.at(-1), null);
+});
 
 test('bootstrap calculations cannot overwrite saved inputs before restoration', () => {
   const f = fixture({ 'character-level': '120' });

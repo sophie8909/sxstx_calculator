@@ -111,7 +111,6 @@ html[data-visual-theme='christmas'] .sidebar-illustration {
 #equipment-workspace-panel-score > div,#equipment-workspace-panel-market > div,#equipment-workspace-panel-data > div,.world-rally-section { border-color: var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-card); }
 .world-rally-server.current-server { border-color: var(--border-gold); background: linear-gradient(100deg,var(--surface-gold),var(--surface-lavender)); }
 .resource-row-top,.resource-row-pets,.resource-row-summary { gap: 16px; }
-.resource-row-summary { grid-template-columns: minmax(0,1.15fr) minmax(280px,.9fr) minmax(300px,1fr); }
 #primordial-workspace-panel-resources #pet-card { min-height: auto; }
 #primordial-workspace-panel-resources #pet-inputs { align-items: end; }
 #primordial-workspace-panel-resources #owned-materials-card,#primordial-workspace-panel-resources #production-card,#primordial-workspace-panel-resources #results-card { display: flex; flex-direction: column; }
@@ -120,8 +119,6 @@ html[data-visual-theme='christmas'] .sidebar-illustration {
   .desktop-sidebar { display: none; }
   .application-main { margin-left: 0; padding-bottom: calc(92px + env(safe-area-inset-bottom)); }
   .mobile-header { flex-wrap: wrap; border-color: var(--border); background: var(--surface); }
-  .mobile-header .visual-theme-select-wrap { flex: 0 0 100%; margin: 0; }
-  .mobile-header .visual-theme-select { width: 100%; min-width: 0; color: var(--primary-strong); }
   .mobile-header .brand-mark { width: 38px; height: 38px; }
   .mobile-navigation { border-color: var(--border); background: color-mix(in srgb,var(--surface) 93%,transparent); backdrop-filter: blur(18px); }
   .global-context-panel,.feature-toolbar,.feature-workspace { width: min(calc(100% - 40px),var(--content-max)); }
@@ -272,12 +269,11 @@ html[data-visual-theme='christmas'] .desktop-feature-nav .app-nav-item[aria-curr
   html[data-visual-theme='christmas'] .mobile-header {
     display: grid;
     grid-template-columns: 38px minmax(0, 1fr) clamp(62px, 19vw, 94px);
-    grid-template-areas: 'logo title tree' 'select select tree';
+    grid-template-areas: 'logo title tree';
     gap: 8px;
   }
   html[data-visual-theme='christmas'] .mobile-header .brand-mark { grid-area: logo; }
   html[data-visual-theme='christmas'] .mobile-header strong { grid-area: title; line-height: 1.3; }
-  html[data-visual-theme='christmas'] .mobile-header .visual-theme-select-wrap { grid-area: select; }
   html[data-visual-theme='christmas'] .mobile-header::after {
     grid-area: tree;
     align-self: stretch;

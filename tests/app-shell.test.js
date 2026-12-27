@@ -24,7 +24,7 @@ test('global context renders season, player, server, and status in order without
   const [shell, layout, fantasy, store] = await Promise.all([
     read('src/app/shell.js'), read('src/styles/layout.css'), read('src/styles/fantasy.css'), read('src/app/store.js'),
   ]);
-  const grid = shell.match(/<div class="context-grid">([\s\S]*?)<\/div>`;/)?.[1] || '';
+  const grid = shell.match(/<div class="context-grid" id="context-fields">([\s\S]*?)<\/div>`;/)?.[1] || '';
   const orderedIds = [...grid.matchAll(/id="(context-[^"]+)"/g)].map((match) => match[1]);
   assert.deepEqual(orderedIds, ['context-season', 'context-player', 'context-server', 'context-status']);
   assert.doesNotMatch(shell, /context-realm-value|context-world-value|context-summary|copy\.realm|copy\.world/);

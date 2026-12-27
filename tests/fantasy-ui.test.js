@@ -41,8 +41,22 @@ test('Primordial resource workspace keeps the approved 2, 1, 3 card rows and mob
   assert.match(shell, /resourceRow\('resource-row-pets', \['pet-card'\]\)/);
   assert.match(shell, /resourceRow\('resource-row-summary', \['owned-materials-card', 'production-card', 'results-card'\]\)/);
   assert.match(primordial, /\.resource-row-top \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/);
-  assert.match(fantasy, /minmax\(0,1.15fr\) minmax\(280px,.9fr\) minmax\(300px,1fr\)/);
-  assert.match(primordial, /@media \(max-width: 767px\)[\s\S]*resource-row-top, \.resource-row-pets, \.resource-row-summary/);
+  assert.match(primordial, /@media \(min-width: 1280px\)\s*\{\s*\.resource-row-summary \{ grid-template-columns: minmax\(0, 1.15fr\) minmax\(280px, .9fr\) minmax\(300px, 1fr\)/);
+  // The theme loads last and must not override the workspace breakpoints.
+  assert.doesNotMatch(fantasy, /\.resource-row-[^{]+\{[^}]*grid-template-columns/);
+});
+
+test('narrow Primordial panels stack controls and tablet results span both columns', async () => {
+  const css = await read('src/styles/features/primordial.css');
+  const single = 'grid-template-columns: minmax(0, 1fr);';
+  assert.ok(css.split('@media')[0].includes('.resource-row-summary { ' + single));
+  const compact = css.split('@media (max-width: 1279px)')[1].split('@media')[0];
+  assert.ok(compact.includes('.resource-row-top { ' + single));
+  assert.match(compact, /#pet-inputs,\s*#owned-materials \{ grid-template-columns: minmax\(0, 1fr\)/);
+  const tablet = css.split('@media (min-width: 768px) and (max-width: 1279px)')[1].split('@media')[0];
+  assert.match(tablet, /\.resource-row-summary \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
+  assert.match(tablet, /\.resource-row-summary #results-card \{ grid-column: 1 \/ -1/);
+  assert.match(css, /@media \(max-width: 639px\)\s*\{\s*\.independent-character-target \{ grid-template-columns: minmax\(0, 1fr\)/);
 });
 
 test('Gift results use shared semantic fantasy summary metrics', async () => {

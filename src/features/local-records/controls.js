@@ -20,7 +20,12 @@ export function mountLocalRecordControls(container, { beforeSwitch, reload = () 
     type: 'button', className: 'btn-secondary', 'data-i18n': 'local_record_add', text: t('local_record_add'),
   });
   const status = element('span', { className: 'local-record-controls__status', role: 'status', ariaLive: 'polite' });
-  controls.append(selectLabel, nameLabel, addButton, status);
+  const manage = element('button', {
+    type: 'button', className: 'compact-toggle btn-secondary', 'data-i18n': 'record_manage',
+    text: t('record_manage'), 'aria-controls': 'record-actions', 'aria-expanded': 'false',
+  });
+  const actions = element('div', { id: 'record-actions' }, [nameLabel, addButton]);
+  controls.append(selectLabel, manage, actions, status);
   container.replaceChildren(controls);
 
   let state;
